@@ -105,7 +105,6 @@ paddlex==3.4.3
 pandas==3.0.1
 partial-json-parser==0.2.1.1.post7
 pdf2image==1.17.0
-pdfminer==20191125
 pdfminer.six==20260107
 peft==0.14.0
 pillow==12.1.0

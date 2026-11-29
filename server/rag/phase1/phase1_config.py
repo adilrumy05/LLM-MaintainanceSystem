@@ -26,6 +26,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+MONKEYOCR_BACKENDS = {"auto", "default", "lmdeploy", "vllm", "transformers", "api",
+                      "lmdeploy_queue", "vllm_queue", "vllm_async"}
+
+
 class SetupError(RuntimeError):
     """A problem the user can fix (missing file, bad setting). Printed without a traceback."""
 
@@ -129,6 +133,7 @@ class Settings:
     monkeyocr_auto_clone: bool
     monkeyocr_local_copy: Path | None
     monkeyocr_python: str
+    monkeyocr_backend: str              # "" = keep MonkeyOCR's own model_configs.yaml
     ocr_page_timeout: int | None
     # ---- OCR options
     dpi: int
@@ -143,6 +148,8 @@ class Settings:
     toc_nav_threshold: float
     toc_check_first_n: int
     parse_max_pages: int | None
+    # set by phase1_ocr.prepare_monkeyocr(): the config file passed to parse.py with -c, if any
+    monkeyocr_config_file: Path | None = None
 
     def describe(self, title: str) -> None:
         print(f"\n{title}")
@@ -155,6 +162,7 @@ class Settings:
         print(f"  OCR checkpoint : {self.ocr_checkpoint}")
         print(f"  Extract chkpt  : {self.extraction_checkpoint}")
         print(f"  Filters        : group={self.doc_group_filter} classification={self.classification_filter} limit={self.limit}")
+        print(f"  MonkeyOCR      : backend={self.monkeyocr_backend or 'as in model_configs.yaml'}")
 
 
 def load_settings(env_file: str | os.PathLike | None = None, overrides: dict | None = None) -> Settings:
@@ -182,6 +190,16 @@ def load_settings(env_file: str | os.PathLike | None = None, overrides: dict | N
 
     local_copy = _opt_str(g("MONKEYOCR_LOCAL_COPY"))
 
+    # MonkeyOCR's default backend, lmdeploy, needs Triton, which does not run on Windows. "auto" therefore
+    # uses the transformers backend on Windows and leaves MonkeyOCR's own choice everywhere else.
+    backend = (_opt_str(g("MONKEYOCR_BACKEND")) or "auto").lower()
+    if backend not in MONKEYOCR_BACKENDS:
+        raise SetupError(f"MONKEYOCR_BACKEND must be one of {', '.join(sorted(MONKEYOCR_BACKENDS))}, got {backend!r}")
+    if backend == "auto":
+        backend = "transformers" if sys.platform == "win32" else ""
+    elif backend == "default":
+        backend = ""
+
     return Settings(
         env_file=env_path,
         root=root,
@@ -200,6 +218,7 @@ def load_settings(env_file: str | os.PathLike | None = None, overrides: dict | N
         monkeyocr_auto_clone=_bool(g("MONKEYOCR_AUTO_CLONE"), True),
         monkeyocr_local_copy=_resolve(local_copy, root) if local_copy else None,
         monkeyocr_python=_opt_str(g("MONKEYOCR_PYTHON")) or sys.executable,
+        monkeyocr_backend=backend,
         ocr_page_timeout=_int_or_none(g("OCR_PAGE_TIMEOUT"), "OCR_PAGE_TIMEOUT"),
         dpi=_num(g("OCR_DPI"), 300, int, "OCR_DPI"),
         limit=_int_or_none(g("OCR_LIMIT"), "OCR_LIMIT"),

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -206,20 +207,60 @@ def prepare_monkeyocr(cfg: Settings) -> Path:
             print(f"\nCopy complete in {time.time() - t0:.0f}s")
         repo = local
     print(f"  MONKEYOCR_PATH : {repo}")
+    cfg.monkeyocr_config_file = _write_monkeyocr_config(cfg, repo)
+    if cfg.monkeyocr_config_file:
+        print(f"  Backend        : {cfg.monkeyocr_backend} (config: {cfg.monkeyocr_config_file})")
     return repo
+
+
+# Runs parse.py with a FlashAttention fallback; see monkeyocr_runner.py.
+RUNNER = Path(__file__).resolve().parent / "monkeyocr_runner.py"
+
+
+def _write_monkeyocr_config(cfg: Settings, repo: Path) -> Path | None:
+    """Copy MonkeyOCR's model_configs.yaml with the chosen backend, outside the clone, so a fresh clone keeps
+    working. Paths inside it stay relative to the MonkeyOCR folder, which is where parse.py runs."""
+    if not cfg.monkeyocr_backend:
+        return None
+    src = repo / "model_configs.yaml"
+    if not src.exists():
+        raise SetupError(f"MonkeyOCR config not found: {src}")
+    text, n = re.subn(r"(?m)^(\s*backend:\s*)[^\s#]+", rf"\g<1>{cfg.monkeyocr_backend}",
+                      src.read_text(encoding="utf-8"), count=1)
+    if n != 1:
+        raise SetupError(f"Could not find the chat_config backend line in {src}")
+    dst = cfg.output_dir / "monkeyocr_config.yaml"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(text, encoding="utf-8")
+    return dst
 
 
 # ============================================================ OCR loop
 
 def _run_monkeyocr(cfg: Settings, repo: Path, page_png: Path, temp_dir: Path) -> None:
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    cmd = [cfg.monkeyocr_python, str(RUNNER), str(page_png), "-o", str(temp_dir)]
+    if cfg.monkeyocr_config_file:
+        cmd += ["-c", str(cfg.monkeyocr_config_file)]
     result = subprocess.run(
-        [cfg.monkeyocr_python, "parse.py", str(page_png), "-o", str(temp_dir)],
-        cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cmd, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
         env=env, timeout=cfg.ocr_page_timeout,
     )
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout or "parse.py failed")[-500:])   # tail = the actual error
+        raise RuntimeError(_error_summary(f"{result.stdout}\n{result.stderr}") or "parse.py failed")
+
+
+def _error_summary(output: str, limit: int = 1500) -> str:
+    """MonkeyOCR often prints warnings after the real error, so the last few hundred characters can miss it.
+    Prefer the last traceback, then the last lines that name an error, then the tail."""
+    lines = [l for l in output.strip().splitlines() if l.strip()]
+    starts = [i for i, l in enumerate(lines) if l.startswith("Traceback")]
+    if starts:
+        return "\n".join(lines[starts[-1]:])[-limit:]
+    errors = [l for l in lines if re.search(r"\b[A-Za-z]*Error\b|\bERROR\b", l)]
+    if errors:
+        return "\n".join(errors[-5:])[-limit:]
+    return "\n".join(lines[-15:])[-limit:]
 
 
 def _move_outputs(temp_dir: Path, page_dir: Path) -> None:

@@ -36,6 +36,7 @@ REQUIRED_FILES = {
     "phase1_config.py":                             "shared pipeline config",
     "phase1_ocr.py":                                 "OCR script",
     "phase1_llm_parsing.py":                         "parsing script",
+    "monkeyocr_runner.py":                           "MonkeyOCR runner (FlashAttention fallback)",
     # verify_extraction.py is checked separately (it may live in ../ragPhase2/)
 }
 LLM_ONLY_FILES = {"scripts/llm_table_normalizer.py": "LLM table normalizer (LLM mode only)"}
@@ -660,10 +661,10 @@ def run_script(
     workdir.mkdir(parents=True, exist_ok=True)
     env_file = workdir / "smoke.env"
     env_file.write_text(
-        f"PHASE1_ROOT={root.as_posix()}\\n"
-        f"DOC_GROUP_FILTER={SMOKE_GROUP}\\n"
-        "CLASSIFICATION_FILTER=MANUAL\\n"
-        "TABLE_PARSE_MODE=text\\n",
+        f"PHASE1_ROOT={root.as_posix()}\n"
+        f"DOC_GROUP_FILTER={SMOKE_GROUP}\n"
+        "CLASSIFICATION_FILTER=MANUAL\n"
+        "TABLE_PARSE_MODE=text\n",
         encoding="utf-8",
     )
 
@@ -689,9 +690,9 @@ def run_script(
         return False, f"{script} timed out after {timeout} seconds"
 
     combined = (proc.stdout or "") + (proc.stderr or "")
-    tail = "\\n".join(combined.strip().splitlines()[-40:])
+    tail = "\n".join(combined.strip().splitlines()[-40:])
     if proc.returncode != 0:
-        tail = f"Exit code: {proc.returncode}\\n{tail}".strip()
+        tail = f"Exit code: {proc.returncode}\n{tail}".strip()
     return proc.returncode == 0, tail
 
 

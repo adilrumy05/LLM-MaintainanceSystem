@@ -120,7 +120,6 @@ packaging==26.0
 
 partial-json-parser==0.2.1.1.post7
 
-pdfminer==20191125
 pdfminer.six==20260107
 peft==0.14.0
 
