@@ -6,9 +6,26 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)
 ![Firebase](https://img.shields.io/badge/Firebase-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)
 
-An advanced, Human-in-the-Loop (HITL) decision support system designed specifically for FedEx maintenance technicians. 
+An advanced, Human-in-the-Loop (HITL) decision support system designed for an industry client's maintenance technicians. 
 
 Developed as part of the **Computing Technology Project A** curriculum, this platform leverages a custom Retrieval-Augmented Generation (RAG) pipeline to provide accurate, context-aware maintenance guidance, troubleshooting, and system monitoring.
+
+---
+
+## Parts of the system
+
+Each part has its own README, written by (or drafted for) the person who built it: what it does, where the code is, its settings, how to check it works, and its known limits.
+
+| Part | README | Owner |
+|---|---|---|
+| Reading manuals in and searching them (OCR, chunking, embedding, Qdrant) | [server/rag/README.MD](server/rag/README.MD) | Andrei Lo Wen Heng |
+| Phase 1 OCR on a new machine: settings and smoke test | [server/rag/phase1/.env.example](server/rag/phase1/.env.example), then `python smoke_test.py --root .` in `server/rag/phase1` | Andrei Lo Wen Heng |
+| Agents, voice, photos and the chat experience | [docs/sections/adil-rumy.md](docs/sections/adil-rumy.md) | Adil Rumy |
+| Audit log, repair reports, timers and the iPhone build | [docs/sections/phillip-anthony-christopher.md](docs/sections/phillip-anthony-christopher.md) | Phillip Anthony Christopher |
+| The app's screens, admin tools and the test system | [docs/sections/prince-chikukwa.md](docs/sections/prince-chikukwa.md) | Prince Chikukwa |
+| Checklists, photo evidence and the Expo SDK 57 upgrade | [docs/sections/aichner-anak-abert-achilles-nunong.md](docs/sections/aichner-anak-abert-achilles-nunong.md) | Aichner Anak Abert Achilles Nunong |
+
+Setting up a new machine from scratch: [docs/SETUP.md](docs/SETUP.md). Every back-end endpoint: [docs/API_REFERENCE.md](docs/API_REFERENCE.md).
 
 ---
 
