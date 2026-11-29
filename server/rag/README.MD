@@ -1,9 +1,13 @@
-# RAG ingestion pipeline: complete documentation (v3.6)
+# RAG ingestion pipeline: complete documentation (v3.8)
 
 Repo root: `server/rag/ragPhase2/`\
 Updated: 2026-11-24\
 Changes from v2: added §13 (classification backfill) and §14 (TOC backfill), plus cross-references in Trap 7 and §10 #6. Both new sections are a design built from what v2 documents; they are NOT verified against backfill source code (see the "needs source" list at the end of each).\
 Changes from v1 (carried forward): §3.3, §4.2, §5.5, §6.1 rewritten from actual source. Tag taxonomy is 9-way (not 2). vlmDetailModel corrected (was vlmDiagramModel). Dedup scope rules, rate limiter, and gate-field semantics documented for the first time.
+
+Changes in v3.8: added §26 (Phase 1 on a PC: the notebooks are now scripts, plus a one-command bootstrap and smoke test, an install-only test, a single `.env`-driven config module and a MonkeyOCR runner with a FlashAttention fallback; the reported CUDA 13 result; how each script differs from its notebook; findings F1–F17). Added §3.9 (entry points), §7.10 (the Phase 1 `.env` variables) and Traps 34–38. §21 is marked built (it was a plan), and the notebook findings P1, P2 and P5 are re-checked against the scripts. Updated in place: §2, §3.9, §7.9, §10 (pointer), §16, §18 (new §18.4a), §20.1, §21, §24.5. Reported result (from the person who ran it, not re-run here): on a Windows laptop with CUDA 13 the dependency install, GPU detection (RTX 5060, torch 2.10.0+cu130), the 3 GB MonkeyOCR weights download and the preflight import checks passed. The OCR, parsing and verify stages and the final PASS/FAIL line are not part of that report, so this document does not claim them (§26.1). Not provided: `.env.example`, `requirements_cu12.txt`, `requirements_cu13.txt`, `smoke_report.json`. Nothing in §26 was executed; "derived" marks inferences from the code.
+
+Changes in v3.7: added §25 (the Express backend, `backend-node/server.js`, now provided: every endpoint, the full `/api/query` flow and response contract, the contract with the retrieval service, the environment variables it reads, the three Railway deployments, and findings B1–B16). This settles several inferences made in v3.6: the repository layout (§2), `MAX_RETRIEVAL_ROUNDS` (E9: it is the total number of retrieval rounds, default 2, so a value of 1 disables the extra search), the app-side variables (§7.9, §20.5), and where query filters really come from (the Express `extractFilters`, not the Python `extract_filters`). Updated in place: §2, §3.7, §7.9, §18.1, §18.9, §18.13, §20.5, §24.1, §24.4 (E9, E10, E12), §24.5, §24.7 and new Traps 30–33. Still not provided: `retrieval_service.py`, the Express helper modules named in §25.1, the Expo app, the web UI, `docs/API_REFERENCE.md` and `RESPONSE_DETAIL.md` (both referenced in `server.js` comments), the code that registers `ManualImages`, any classification backfill. Nothing was executed; §25 is read from source, and "derived" marks inferences.
 
 Changes in v3.6: added §24 (source review of `describe_images.py` and `test_retrieval.py`, both now provided: confirmed flags, defaults and run order; stale-docstring findings D1–D9; test-harness gaps R1–R9; an audit of a real `.env` against the code, findings E1–E12; and a file inventory saying which documented files are entry points, which are library modules, and which are unused, only proposed, or not provided). Added §7.9, the complete environment-variable reference (every variable any reviewed file reads, with its default and whether it is required), and rewrote the §20.5 template to match. §3.3 corrected (the `--model` default was wrong), §3.6 expanded, §3.7 now lists the service start commands (inferred from comments in a real `.env`). Updated in place: §2, §3.3, §3.6, §3.7, §7.1–§7.3, §7.6, §7.8, §9 (new Traps 27–29), §10 (#4 and #5 now confirmed from source), §18, §20.5, §22.1, §23.1 and §23.11. Still not provided: `server.js`, `retrieval_service.py` and the Expo app, the code that registers `ManualImages`, any classification backfill, `docs/SETUP.md`, `vlm_pipeline/__init__.py`. Nothing in §24 was executed; items marked "derived" are inferences from the code. Secret values seen in the audited `.env` are deliberately not reproduced anywhere in this document.
 
@@ -39,10 +43,12 @@ Changes in v3.1: added source-verified details for the eight `vlm_pipeline/` fil
 18. Running the pipeline start to finish
 19. data\_information.csv: what to provide
 20. Dependencies and configuration (requirements, .env)
-21. Planned work: Phase 1 on a normal PC
+21. Planned work: Phase 1 on a normal PC (built in v3.8, see §26)
 22. Source review, round 4 (v3.4)
 23. Source review, round 5 (v3.5)
 24. Source review, round 6 (v3.6): `describe_images.py`, `test_retrieval.py`, environment audit, file inventory
+25. Backend API and deployment (v3.7): `server.js`, Railway services, endpoint reference
+26. Phase 1 on a PC (v3.8): `smoke_test.py`, `install_test.py`, `phase1_ocr.py`, `phase1_llm_parsing.py`, `phase1_config.py`, `monkeyocr_runner.py`
 
 ## 1. Architecture overview
 
@@ -145,17 +151,47 @@ server/rag/ragPhase2/
 └── models/
 ```
 
-The app side lives outside `ragPhase2/`. This tree is **inferred** from the start commands in a real `.env` (§3.7); none of these files was provided:
+The app side lives outside `ragPhase2/`. The `backend-node/` part is verified from the `require` paths in `server.js` (v3.7); the `rag/` folder is inferred from the uvicorn module path `server.rag.retrieval.retrieval_service`; the Expo and web folders are named only in `.env` comments and deployment URLs.
 
 ```text
-<repo root>/
-├── server/
-│   ├── server.js                      # Express backend, PORT (8000)          [not provided]
-│   └── rag/
-│       ├── ragPhase2/                 # everything above
-│       └── retrieval/
-│           └── retrieval_service.py   # FastAPI app, uvicorn on 8001          [not provided]
-└── LLM-Mobile/                        # Expo (React Native) app              [not provided]
+LLM-MaintainanceSystem/
+├── backend-node/
+│   ├── server.js                          # Express backend, PORT (8000)            [verified, §25]
+│   ├── latest_prompt.txt                  # written on every /api/query (B8)
+│   └── server/
+│       ├── config/firebaseAdmin.js        # Firebase Admin (db)                      [named, not provided]
+│       ├── middleware/                    # sanitize, validate, outputSanitize, requireAdmin, requireUser
+│       ├── services/                      # stepImages, followUp, auditLogger, reportGenerator,
+│       │                                  # visionIntake, spokenAnswer, responseDetail, animation/service
+│       ├── agents/priorityAdjustmentAgent.js
+│       ├── routes/transcribe.js           # speech-to-text router mounted at /api
+│       └── rag/                           # inferred from the uvicorn path
+│           ├── ragPhase2/                 # everything above
+│           └── retrieval/retrieval_service.py   # FastAPI app, uvicorn on 8001      [not provided]
+├── LLM-Mobile/                            # Expo (React Native) app                  [not provided]
+└── web UI                                 # its own Railway service (§25.2)          [not provided]
+```
+
+**Phase 1 on a PC (v3.8).** Provided files are marked; the folder's home is derived from the nested-path guard in `smoke_test.py` (`server/rag/phase1`) and from `verify_extraction.py` being searched for in `../ragPhase2/`, so it is probably a sibling of `ragPhase2/`.
+
+```text
+phase1/                                   # probably backend-node/server/rag/phase1/
+├── smoke_test.py                         # bootstrap + smoke test (one command)       [provided]
+├── install_test.py                       # install-only test, no GPU needed            [provided]
+├── phase1_config.py                      # every Phase 1 setting, from .env            [provided]
+├── phase1_ocr.py                         # was phase1_ocr.ipynb                        [provided]
+├── phase1_llm_parsing.py                 # was phase1_llm_parsing.ipynb                [provided]
+├── monkeyocr_runner.py                   # runs MonkeyOCR's parse.py with an attention fallback [provided]
+├── requirements_cu12.txt, requirements_cu13.txt   # Colab-style pip freezes, next to smoke_test.py [not provided]
+├── .env  (.env.example is referenced)    #                                             [not provided]
+├── scripts/                              # general_processor, general_content_extractor, html_table_converter,
+│                                         # llm_table_normalizer (llm mode only)        [reviewed in v3.3]
+├── data/                                 # data_information.csv + {group}/{pdf}
+├── MonkeyOCR/                            # cloned by the scripts; model_weight/ and a weights/ junction
+├── output/  checkpoint/  content_extraction/
+├── _smoke_test/                          # pip_install.log, smoke.env, smoke_report.json, filtered requirements
+├── _install_test/                        # install_report.json, pip_install.log
+└── .venv_cu12_Maintaince-copilot/  or  .venv_cu13_Maintaince-copilot/   (+ ..._installtest), next to smoke_test.py
 ```
 
 ## 3. Entry-point reference
@@ -317,13 +353,14 @@ prompt = result.build_prompt(question)
 # send `prompt` to your LLM; result.sources[] carries image URLs for citations
 ```
 
-**Running system (v3.6).** The start commands below come from comments in a real `.env`; the files they start were not provided, so what each one does is inferred.
+**Running system (v3.7).** Start commands (from `.env` comments, paths corrected by `server.js`) and the Railway deployments. Details: §25.
 
 ```powershell
-# Express backend (PORT, 8000 in your .env). Run from the folder that holds server.js.
+# Express backend (PORT, default 8000). Run from backend-node/.
+cd C:\Users\Noobmaster\Downloads\FYP\LLM-MaintainanceSystem\backend-node
 node server.js
 
-# FastAPI retrieval service (port 8001). Run from the repo root that contains server/.
+# FastAPI retrieval service (port 8001). The module path server.rag... implies running from backend-node/ (derived).
 python -m uvicorn server.rag.retrieval.retrieval_service:app --reload --port 8001
 
 # Expo app
@@ -331,7 +368,13 @@ cd LLM-Mobile
 npx expo start -c
 ```
 
-Express reaches the retrieval service through `RETRIEVAL_SERVICE_URL` (`http://localhost:8001` locally). The app reaches Express through `EXPO_PUBLIC_API_URL` (a Railway deployment in that file; `API_BASE_URL=http://localhost:8000/api` was the commented-out local alternative). `retrieval_service.py` sits in `server/rag/retrieval/`, a different folder from `ragPhase2/`, so how it imports `retrieval_pipeline` (path injection, a copy, or `RAG_PIPELINE_PATH`) is unknown. `RETRIEVAL_SERVICE_URL`, `PORT` and `MAX_RETRIEVAL_ROUNDS` are read only by this side (§7.9, E9).
+| Service | Railway URL | Notes |
+| --- | --- | --- |
+| Node backend | `https://llm-maintainancesystem-copy-production-fd77.up.railway.app/` | the app's base is this host plus `/api` (`EXPO_PUBLIC_API_URL`) |
+| FastAPI retrieval | `https://llm-maintainancesystem-production.up.railway.app/` | Express must be given this address in `RETRIEVAL_SERVICE_URL` |
+| Web UI | `https://web-app-production-20b1.up.railway.app/` | not provided; what it calls is not known |
+
+Express reaches the retrieval service only through `RETRIEVAL_SERVICE_URL` (default `http://localhost:8001`), using `POST /retrieve` and `GET /filters` (§25.6). Smoke tests are in §25.2.
 
 ### 3.8 backfill\_toc\_sections.py
 
@@ -353,6 +396,28 @@ python backfill_toc_sections.py --write --force            # rewrite every point
 | `--show G:FIRST-LAST` | print `toc_sections` per page for that range (parsed with `rsplit(":", 1)`, so a malformed value raises `ValueError`) |
 
 Needs `QDRANT_URL` and `QDRANT_API_KEY` (both read with `os.environ[...]`, so a missing key raises `KeyError`, S13) and uses `QDRANT_COLLECTION` (default `text_chunks_general`).
+
+### 3.9 Phase 1 scripts (v3.8)
+
+Run from the phase1 folder. All settings come from a `.env` (§7.10); flags override it. Details: §26.
+
+```powershell
+python smoke_test.py --root .                         # create .venv, install, clone MonkeyOCR, download weights, run all stages
+python smoke_test.py --root . --clean                 # same, then remove the smoke_test artifacts (Trap 34)
+python install_test.py --cuda 13                      # install-only test (no GPU, no MonkeyOCR)
+
+python phase1_ocr.py --doc-group <group> --classification MANUAL     # OCR
+python phase1_ocr.py --status                                        # checkpoint progress
+python phase1_llm_parsing.py --table-mode text                       # parse and extract
+python phase1_llm_parsing.py --status
+```
+
+| Script | Flags | Exit codes |
+| --- | --- | --- |
+| `smoke_test.py` | `--root` (default `.`), `--pdf`, `--pages` (2), `--limit` (1), `--skip-bootstrap`, `--no-download-weights`, `--monkeyocr-model` (`MonkeyOCR-pro-3B`), `--verify-script`, `--skip-ocr`, `--skip-parsing`, `--clean`, `--report`, `--raw-requirements` | 0 PASS, 1 FAIL |
+| `install_test.py` | `--cuda 12\|13`, `--raw-requirements`, `--require-gpu`, `--fresh`, `--torch-tag`, `--paddle-tag`, `--out` | 0 PASS, 1 FAIL (but see F5) |
+| `phase1_ocr.py` | `--env-file`, `--root`, `--limit`, `--doc-group`, `--classification`, `--dpi`, `--monkeyocr-path`, `--status` | 0 ok, 1 some pages failed, 2 setup error |
+| `phase1_llm_parsing.py` | `--env-file`, `--root`, `--table-mode text\|llm`, `--doc-group`, `--classification`, `--limit-pages`, `--status` | 0 ok, 1 some pages failed, 2 setup error |
 
 ## 4. Data flow
 
@@ -973,7 +1038,7 @@ v3.6 addition to this trap: `describe_images.py` builds its `--diagram-model` de
 
 ### 7.9 Complete variable reference (v3.6)
 
-Every variable that any reviewed Python file reads. "Required" means the code fails without it. Dotted `section_expansion` variables are in §7.5. Phase 1 notebooks read no environment variables (they use notebook constants, §16). Secrets are marked; never paste them into a document, chat or repository.
+Every variable that any reviewed Python file reads. "Required" means the code fails without it. Dotted `section_expansion` variables are in §7.5. Phase 1 notebooks read no environment variables (they use notebook constants, §16); the Phase 1 scripts read the variables in §7.10. Secrets are marked; never paste them into a document, chat or repository.
 
 **Text ingestion** (`ingest_to_qdrant.py`, `verify_extraction.py`)
 
@@ -1043,22 +1108,73 @@ Every variable that any reviewed Python file reads. "Required" means the code fa
 | `VLM_TOKEN_LIMIT_PER_MIN` | 60000 | no | set to your OpenAI tier |
 | `VLM_TOKEN_ESTIMATE` | 1200 | no | first call of a run only |
 
-**Not read by any provided Python file** (app side, inferred from a real `.env`; see §3.7)
+**Express backend** (`backend-node/server.js`, verified in v3.7; the `||` fallbacks mean an empty value falls back to the default here, unlike the Python `int(os.getenv(...))` pattern in §7.8)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | none | required; `/api/query` returns `500 server_misconfigured` without it; also used by `/api/chat-title` and (probably) the vision, spoken-answer and report modules |
+| `RETRIEVAL_SERVICE_URL` | `http://localhost:8001` | on Railway it must be the FastAPI service address (§25.2) |
+| `MAX_RETRIEVAL_ROUNDS` | `2` | total retrieval rounds per question; `1` disables the extra search (Trap 30); a non-numeric value leaves the loop unbounded (B3) |
+| `ANSWER_MODEL` | `gpt-6-luna` | answer, step extraction and chat title |
+| `ANSWER_REASONING_EFFORT`, `STEPS_REASONING_EFFORT` | `low` | one of `none`, `minimal`, `low`, `medium`, `high`; anything else falls back to `low` |
+| `BRIEF_ANSWERS_ENABLED` | off | only the exact value `true` enables Brief answers; otherwise a Brief request is answered as Standard |
+| `EFFORT_LEVELS_ENABLED` | on | the exact value `false` forces Standard for every client |
+| `RETRIEVAL_TOP_K` | `10` | read into `DEFAULT_TOP_K` but never used; Express sends no `top_k` (B9) |
+| `PORT` | `8000` | listens on `0.0.0.0` only when run directly (`node server.js`), not when the file is imported |
+
+Also read by modules not provided: Firebase Admin credentials (`config/firebaseAdmin.js`), the animation and transcribe modules. Their variable names are unknown.
+
+**App and other** (not read by `server.js`)
 
 | Variable | Likely reader | Notes |
 | --- | --- | --- |
-| `RETRIEVAL_SERVICE_URL` | Express (`server.js`) | where Express finds the FastAPI service |
-| `PORT` | Express | 8000 in the audited file |
-| `MAX_RETRIEVAL_ROUNDS` | LLM or Express code | meaning unconfirmed (E9) |
-| `EXPO_PUBLIC_API_URL` | Expo app | inlined into the app bundle, so it is public by design; never put a secret in an `EXPO_PUBLIC_` variable |
-| `API_BASE_URL` | app or scripts | local alternative to the line above |
-| `OPENROUTER_API_KEY` | nothing found | secret; no reviewed file reads it (E8) |
+| `EXPO_PUBLIC_API_URL` | Expo app | the Node backend's Railway host plus `/api`; inlined into the app bundle, so never put a secret in an `EXPO_PUBLIC_` variable |
+| `API_BASE_URL` | app or scripts | local alternative (`http://localhost:8000/api`) |
+| `OPENROUTER_API_KEY` | nothing found | secret; no reviewed Python or Node file reads it (E8) |
 
 Check what a `.env` file actually resolves to (the last duplicate wins, Trap 27); keys are skipped on purpose:
 
 ```powershell
 python -c "from dotenv import dotenv_values; d=dotenv_values('.env'); [print(k,'=',d[k]) for k in sorted(d) if 'KEY' not in k]"
 ```
+
+### 7.10 Phase 1 settings (v3.8, `phase1_config.py`)
+
+Read by `phase1_ocr.py` and `phase1_llm_parsing.py` (and by the files `smoke_test.py` generates). Precedence, highest first: command-line flags, real environment variables, the `.env` file, built-in defaults. The `.env` is found in this order: `--env-file`, `$PHASE1_ENV_FILE`, `./.env`, then the script's folder. The parser is a small built-in one (no python-dotenv): `KEY=VALUE`, optional `export`, `#` comments, single or double quotes, inline comments only after whitespace, no escape processing (Windows backslashes are kept), last duplicate wins. Relative `PHASE1_ROOT` resolves against the `.env` file's folder; every other path resolves against `PHASE1_ROOT`; `~` and environment variables inside paths are expanded. Empty values fall back to the default here (unlike §7.8).
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `PHASE1_ROOT` | `.` (the `.env` folder) | base for every other path |
+| `DATA_DIR` | `data` | PDFs live in `{DATA_DIR}/{group}/{filename}` |
+| `CSV_PATH` | `{DATA_DIR}/data_information.csv` | the manifest (§19) |
+| `OUTPUT_DIR` | `output` | OCR output tree |
+| `CHECKPOINT_DIR` | `checkpoint` | holds both Phase 1 checkpoints |
+| `OCR_CHECKPOINT` | `{CHECKPOINT_DIR}/ocr_checkpoint.json` | |
+| `EXTRACTION_DIR` | `content_extraction` | what Phase 2 reads |
+| `EXTRACTION_CHECKPOINT` | `{CHECKPOINT_DIR}/content_extraction_checkpoint.json` | |
+| `SCRIPTS_DIR` | `scripts` | must contain the helper scripts; put on `sys.path` |
+| `MONKEYOCR_PATH` | `MonkeyOCR` | repo folder (`parse.py` inside) |
+| `MONKEYOCR_REPO_URL` | the GitHub repo | used when auto-cloning |
+| `MONKEYOCR_MODEL` | `MonkeyOCR-pro-3B` | named in the "download weights" hint only (F9) |
+| `MONKEYOCR_AUTO_CLONE` | `true` | needs `git` on `PATH` |
+| `MONKEYOCR_LOCAL_COPY` | none | copy repo and weights here once and run from the copy |
+| `MONKEYOCR_PYTHON` | the running interpreter | interpreter used to run the runner |
+| `MONKEYOCR_BACKEND` | `auto` | `auto` means `transformers` on Windows and MonkeyOCR's own choice elsewhere; also `default`, `lmdeploy`, `vllm`, `transformers`, `api`, `lmdeploy_queue`, `vllm_queue`, `vllm_async`. A non-empty backend is written into a copy of `model_configs.yaml` (§26.7) |
+| `OCR_PAGE_TIMEOUT` | none | seconds per page; empty, `none`, `null` and `0` all mean no timeout (F13) |
+| `OCR_DPI` | `300` | integer |
+| `OCR_LIMIT` | none | document groups, `0` = no limit (P1 still applies, F3) |
+| `DOC_GROUP_FILTER`, `CLASSIFICATION_FILTER` | none | exact group id; classification is compared upper-case |
+| `TABLE_PARSE_MODE` | `text` | `text` or `llm` |
+| `LLM_MODEL_NAME` | `Qwen/Qwen3.5-4B` | llm mode only; loaded with `trust_remote_code=True` (F12) |
+| `LLM_CACHE_PATH` | `model_cache` | |
+| `LLM_MAX_NEW_TOKENS` | `512` | |
+| `TOC_NAV_THRESHOLD` | `0.80` | |
+| `TOC_CHECK_FIRST_N` | `6` | |
+| `PARSE_MAX_PAGES` | none | first N pages of each file; `0` = no limit (Trap 35) |
+| `PHASE1_ENV_FILE` | none | alternative to `--env-file` |
+| `OPENAI_API_KEY` | none | `smoke_test.py` only, optional, read from the real environment, not from `.env` (F7) |
+
+These names overlap with Phase 2 (`CHECKPOINT_DIR`, `EXTRACTION_DIR`, `DOC_GROUP_FILTER`, `CLASSIFICATION_FILTER`; Phase 1 uses `OCR_LIMIT` where Phase 2 uses `LIMIT`) but resolve differently, so do not share one `.env` between the two (Trap 38).
 
 ## 8. Checkpoints
 
@@ -1195,6 +1311,42 @@ python-dotenv keeps the last occurrence of a repeated key (derived from how `dot
 
 Its mode comparison covers child and table chunks only, it never applies the type-floor merge or section expansion in that block, its "TOC navigation" text describes a filter that no longer exists, and it labels every score-0 context block "hydrated parent", including section-expansion chunks (§24.3, R1 to R3). Judge images and expansion from the RAW HITS and CONTEXT BLOCKS sections and the prompt, not from the comparison.
 
+### Trap 30: `MAX_RETRIEVAL_ROUNDS=1` disables the extra retrieval round
+
+In `server.js` the answer is forced on the last allowed round (`forceAnswer = round >= MAX_RETRIEVAL_ROUNDS`). With a value of 1 the model must answer after the first retrieval and can never ask for a second search. The code default is 2. A local `.env` and the Railway variables can differ, so check both (§25.5, E9). A non-numeric value turns the comparison into `round >= NaN`, which is never true (B3).
+
+### Trap 31: several endpoints have no authentication
+
+`/api/query`, `/api/approve`, `/api/reject`, `/api/report` (POST and GET), `/api/chat-title`, `/api/timer-event` and `/api/documents` have no auth middleware in their route definitions; only user deletion, password reset and `/api/animate` do (§25.3, B1). The role and user id on `/api/query` come from the request body. The helper middleware (`sanitize`, `validate`) was not provided, so authentication inside them cannot be ruled out, but their names suggest hygiene only.
+
+### Trap 32: the keyword `ppe` raises false safety alerts
+
+`detectAlerts` does a plain substring test on the whole answer, and `ppe` is inside common troubleshooting words such as "stopped", "dropped" and "tripped". An answer containing any of them gets a `warning` alert saying safety content was detected (B6).
+
+### Trap 33: filters can be added from the wording of the question, and they drop image hits
+
+Express matches the question text against the known group ids, file names, classifications, categories and models, and adds whatever it finds as filters (§25.4 step 7). A question containing the word "manual" matches a classification named `MANUAL`, and any `classification`, `category_*` or `model_number` filter removes image hits (I13). A confirmed or photo-read model does the same (B3, B4).
+
+### Trap 34: the smoke test edits your real manifest and folders
+
+`smoke_test.py` appends a `smoke_test,<pdf>,MANUAL` row to `data/data_information.csv` and writes under the real `data/`, `output/`, `checkpoint/` and `content_extraction/`. Without `--clean` the row and the sample manual stay, so a later unfiltered `phase1_ocr.py` processes them, and `ingest_to_qdrant.py` can then index a fake `smoke_test` manual. Run it with `--clean`, or point `--root` at a throwaway folder (F1).
+
+### Trap 35: `--limit-pages` and `PARSE_MAX_PAGES` mark the file complete after N pages
+
+`phase1_llm_parsing.py` cuts the page list to the first N and then finalises the file as `completed` when none of those pages failed. Later full runs skip it. To parse the rest, delete the file's entry from `content_extraction_checkpoint.json` (§16.8). Use the option only on throwaway groups (F2).
+
+### Trap 36: a mistyped `--env-file` silently uses another `.env`
+
+`find_env_file` returns the first existing file among the explicit path, `$PHASE1_ENV_FILE`, `./.env` and the script folder's `.env`. If the explicit file is missing but another exists, no error is raised. Real environment variables also override the `.env` (F4).
+
+### Trap 37: `install_test.py` reports FAIL even on a good install (derived)
+
+Its `REQUIRED` list names `nbformat`, `nbconvert` and `ipykernel`, which its check script never probes, so the imports stage can never pass. Read the per-package lines instead of the final verdict until this is fixed (F5).
+
+### Trap 38: Phase 1 and Phase 2 share variable names but not meaning
+
+Both read `CHECKPOINT_DIR`, `EXTRACTION_DIR`, `DOC_GROUP_FILTER` and `CLASSIFICATION_FILTER`. Phase 1 resolves paths against `PHASE1_ROOT`, Phase 2 against the working folder, and the two checkpoint files in that folder are different files. Keep two separate `.env` files (F15).
+
 ## 10. Known bugs and stale docs
 
 Priority-ordered.
@@ -1226,6 +1378,10 @@ Priority-ordered.
 **Additional findings from the v3.5 source review:** S1–S18 in §23.9 (TOC backfill and section expansion). No numbered item above changed status except where §22.6 already noted it.
 
 **Additional findings from the v3.6 source review:** D1–D9 (`describe_images.py`), R1–R9 (`test_retrieval.py`) and E1–E12 (a real `.env`) in §24; §10 #4 and #5 are now confirmed from source.
+
+**Additional findings from the v3.7 source review:** B1–B16 in §25.8.
+
+**Additional findings from the v3.8 source review:** F1–F17 in §26.10 (Phase 1 on a PC).
 
 ## 11. Recovery playbook
 
@@ -1523,6 +1679,8 @@ Implications that follow from the code that was reviewed (these are derived, not
 ## 16. Phase 1: OCR and content extraction (source-verified from the two notebooks, v3.2)
 
 Phase 1 is two Google Colab notebooks that run in order and produce the `content_extraction/` tree that `verify_extraction.py` checks and `ingest_to_qdrant.py` reads. Until v3.1 this README treated Phase 1 as external; it is now documented from `phase1_ocr.ipynb` and `phase1_llm_parsing.ipynb`.
+
+**v3.8:** both notebooks now also exist as scripts (`phase1_ocr.py`, `phase1_llm_parsing.py`, §26) that run on a normal PC. Their per-page logic is the same as the notebooks' unless §26.8 and §26.9 say otherwise; the notebook text below stays valid for Colab.
 
 Not reviewed: the four helper scripts the second notebook imports (`general_processor.py`, `general_content_extractor.py`, `html_table_converter.py`, `llm_table_normalizer.py`), MonkeyOCR's own output structure, and any code that uploads images to Firebase Storage or registers `ManualImages` docs. Everything below that depends on them is marked as unknown.
 
@@ -1918,7 +2076,7 @@ This is the order to follow for a new manual (or a new batch). Every step is lab
 | 11 | Verify images | PC | Firebase, Qdrant | exit code | Verified |
 | 12 | Test retrieval | PC | everything above | `last_retrieval_*` files | Verified (v3.6) |
 | 13 | Backfills (classification, TOC) | PC | the real scripts | patched payloads | Verified for TOC (`backfill_toc_sections.py`, §23); classification backfill unknown |
-| 14 | Use from your app | App | `RetrievalPipeline` | prompts | Start commands inferred from `.env` comments (§3.7) |
+| 14 | Use from your app | App | Express backend and retrieval service | answers, steps, audit records | Express verified from `server.js` (§25); FastAPI side inferred |
 
 ### 18.2 Step 1: prepare the manifest and PDFs
 
@@ -1952,6 +2110,17 @@ Skip the legacy section 9 cell; it bypasses the checkpoint.
 7. If a page failed and later succeeded, apply the P2 workaround so the file can complete.
 
 Output: `content_extraction/{CLASSIFICATION}/{group}/{stem}/page_N/{processed_content.txt, metadata.json}` and `toc.json` per file when a TOC was found.
+
+### 18.4a Phase 1 on a PC instead of Colab (v3.8)
+
+An alternative to steps 2 and 3 for a Windows or Linux machine with an NVIDIA GPU (§26).
+
+1. Put `smoke_test.py`, `install_test.py`, `phase1_*.py`, `monkeyocr_runner.py`, `requirements_cu12.txt` and `requirements_cu13.txt` in one folder, with the four helper scripts in `scripts/`, and create a `.env` (§7.10).
+2. Run `python smoke_test.py --root . --clean`. It creates the virtual environment, installs dependencies for your CUDA version, clones MonkeyOCR, downloads about 3 GB of weights, and runs OCR, parsing and `verify_extraction.py` on a 2-page sample. It ends with an overall PASS or FAIL and writes `_smoke_test/smoke_report.json`.
+3. Put your PDFs and manifest in `data/` (§19), then run `python phase1_ocr.py` followed by `python phase1_llm_parsing.py`. Both resume from their checkpoints; use `--status` to see progress.
+4. Run `verify_extraction.py` and continue with step 6 below. No copy step is needed because the output is already on the PC.
+
+Without an NVIDIA GPU, `smoke_test.py` fails at its CUDA check by design; use `install_test.py --cuda 13` to test only the dependency install.
 
 ### 18.5 Step 4: copy the results to the PC
 
@@ -2028,7 +2197,7 @@ $env:DOC_GROUP="panasonic_aircon_CS-PW24KE"
 python test_retrieval.py
 ```
 
-Inspect `last_retrieval_prompt.txt` and `last_retrieval_debug.json`. In the app, call `RetrievalPipeline().retrieve(question, document_group_id, chunk_types=["child","table","image"])` and send `result.build_prompt(question)` to your LLM (§3.7). The start commands for Express, the FastAPI retrieval service and the Expo app are in §3.7 (inferred from `.env` comments; those files were not provided).
+Inspect `last_retrieval_prompt.txt` and `last_retrieval_debug.json`. In the app, call `RetrievalPipeline().retrieve(question, document_group_id, chunk_types=["child","table","image"])` and send `result.build_prompt(question)` to your LLM (§3.7). The start commands and Railway URLs are in §3.7, and the Express endpoints are in §25.
 
 ### 18.10 Step 13: backfills
 
@@ -2066,7 +2235,7 @@ Read the audit before writing (§23.3). Restart the retrieval service afterwards
 
 - Step 8 (how images reach Firebase and become `ManualImages` docs).
 - A classification backfill (step 13). The TOC backfill is documented in §23.
-- The app-side files (`server.js`, `retrieval_service.py`, the Expo app) and the meaning of `MAX_RETRIEVAL_ROUNDS` (§24.4, E9).
+- `retrieval_service.py`, the Expo app, the web UI and the Express helper modules (§25.1). `server.js` itself is documented in §25.
 - The Python version (the chunk-size defaults are now known, §22.2).
 
 ## 19. data\_information.csv: what to provide (v3.3)
@@ -2131,7 +2300,7 @@ panasonic_aircon_CS-PW24KE,EXAMPLE_second_file.pdf,MANUAL,Air conditioner,Split 
 | Phase 1a OCR | Colab GPU | `!pip` cells inside `phase1_ocr.ipynb` (§20.2) |
 | Phase 1b parse | Colab | `!pip` cells inside `phase1_llm_parsing.ipynb` (§20.3) |
 | Phase 2 | Your PC | `requirements.txt` (§20.4) and `.env` (§20.5) |
-| Phase 1 on a PC | Planned, not built | Requirement sets to be derived in §21 |
+| Phase 1 on a PC | Your PC (NVIDIA GPU) | `smoke_test.py` creates `.venv_cu{12\|13}_Maintaince-copilot` from `requirements_cu12.txt` or `requirements_cu13.txt` (§26.4) |
 
 ### 20.2 Colab OCR (exactly as the notebook installs them)
 
@@ -2285,19 +2454,28 @@ VLM_TOKEN_ESTIMATE=1200
 # --- test_retrieval.py only (set per run with $env:, not here) ---
 # QUESTION, DOC_GROUP, CLASSIFICATION, CATEGORY_1, CATEGORY_2
 
-# ===== App side (read by code that was not provided; names from a real .env) =====
-# RETRIEVAL_SERVICE_URL=http://localhost:8001   # Express -> FastAPI retrieval service
-# PORT=8000                                      # Express
-# MAX_RETRIEVAL_ROUNDS=<see E9 before setting>
-# EXPO_PUBLIC_API_URL=https://<host>/api         # Expo app; public by design, no secrets
-# API_BASE_URL=http://localhost:8000/api         # local alternative
+# ===== Express backend (backend-node/.env or Railway variables; verified from server.js) =====
+# OPENAI_API_KEY=<secret>
+# RETRIEVAL_SERVICE_URL=http://localhost:8001    # on Railway: the FastAPI service address
+# MAX_RETRIEVAL_ROUNDS=2                         # total rounds; 1 disables the extra search (Trap 30)
+# ANSWER_MODEL=gpt-6-luna
+# ANSWER_REASONING_EFFORT=low                    # none | minimal | low | medium | high
+# STEPS_REASONING_EFFORT=low
+# BRIEF_ANSWERS_ENABLED=true                     # exact value "true" turns Brief answers on
+# EFFORT_LEVELS_ENABLED=true                     # exact value "false" turns all detail levels off
+# PORT=8000
+# (Firebase Admin credentials: variable names live in server/config/firebaseAdmin.js, not provided)
+
+# ===== Expo app =====
+# EXPO_PUBLIC_API_URL=https://<node-backend-host>/api   # public by design, no secrets
+# API_BASE_URL=http://localhost:8000/api                # local alternative
 ```
 
 Notes: both VLM model names must exist in `pricing.MODEL_PRICING` (Trap 19). `FIREBASE_BUCKET` defaults to the old project's bucket in `embedding.py`, `pipeline.py` and `retrieval_pipeline.py`, so set it explicitly for any other project. PowerShell `$env:` assignments in a session override `.env` for that session only. The chunk sizes in effect when a collection was built are not recorded in the payload (derived), so write down the values you ingested with and reuse them for every later ingest (E5).
 
-## 21. Planned work: Phase 1 on a normal PC (not started)
+## 21. Planned work: Phase 1 on a normal PC (built in v3.8, see §26)
 
-Status: **planned, nothing built.** Today Phase 1 only runs in Colab. This section records what a PC version has to change, so the work can start from facts instead of from the notebooks again. It is a proposal, not a description of existing code.
+Status (v3.8): **mostly built, see §26.** The text below is the original plan, kept for history; §26.11 maps each planned item to the code. Not yet shown: the Colab-versus-PC output comparison (§21.6) and a full PASS of the OCR, parsing and verify stages (§26.1). This section records what a PC version has to change, so the work can start from facts instead of from the notebooks again. It is a proposal, not a description of existing code.
 
 ### 21.1 Goal
 
@@ -2682,7 +2860,7 @@ What to look for in the audit: `headings: numbered` (or `unnumbered`) with most 
 | `test_retrieval.py` | Read in full (§24.3, findings R1–R9). |
 | A real `.env` | Compared with every variable the reviewed code reads (§24.4, findings E1–E12). Secret values are not reproduced here. |
 | Every file named in this document | Classified in §24.5. |
-| `server.js`, `retrieval_service.py`, the Expo app, the `ManualImages` registration code, any classification backfill, `docs/SETUP.md`, `vlm_pipeline/__init__.py` | Still not provided. |
+| `retrieval_service.py`, the Expo app, the web UI, the Express helper modules, the `ManualImages` registration code, any classification backfill, `docs/SETUP.md`, `docs/API_REFERENCE.md`, `RESPONSE_DETAIL.md`, `vlm_pipeline/__init__.py` | Still not provided. (`server.js` was provided in v3.7, §25.) |
 
 Nothing was executed. "Derived" means inferred from the code.
 
@@ -2793,10 +2971,10 @@ Compared with §7.9. Secret values are omitted on purpose.
 - **E6: `RETRIEVAL_SCORE_MIN=0.5` would break hybrid search.** In hybrid mode the threshold is compared with RRF scores, which are far below 0.5 (I12; the script's own note says about 0 to 0.03). The audited file also sets `"0."`, which wins locally, but a service that reads only the first value, or a platform that deduplicates differently, would return no hits. Set 0.0 and remove the other line.
 - **E7: effective VLM models.** Classify uses `gpt-6-luna` (from `VLM_MODEL`), the detail pass uses the default `gpt-6-sol`. Docs and diagrams that say "gpt-4o-mini for classify" describe the code default, not this configuration. Both are priced.
 - **E8: variables nothing reads.** `OPENROUTER_API_KEY` is read by no reviewed file. If the Node or Python app code does not use it either, delete it (and revoke the key, E1).
-- **E9: `MAX_RETRIEVAL_ROUNDS=1` is unexplained.** The architecture says the model may trigger one extra retrieval round (at most two rounds in total). If this variable means the total number of rounds, a value of 1 disables the extra round; if it means extra rounds, 1 is correct. The code that reads it was not provided.
-- **E10: `EXPO_PUBLIC_API_URL` has no `https://`.** A bare host name will not work as a fetch base in React Native. It may be a paste artifact; check the value in the app. Anything prefixed `EXPO_PUBLIC_` ends up in the app bundle, so it must never hold a secret.
+- **E9 (resolved in v3.7): `MAX_RETRIEVAL_ROUNDS` is the total number of retrieval rounds.** `server.js` reads it with a default of 2; `1` is the old single-shot behaviour. With the audited value of 1 the "sufficiency check and one extra search" in the architecture diagram never happens: the model is forced to answer after round 1. Unset it or set 2 to get the extra search (§25.5, Trap 30). If the Railway service has its own value, that one decides in production.
+- **E10: `EXPO_PUBLIC_API_URL` has no `https://`.** It is the Node backend's Railway host plus `/api` (v3.7), written without a scheme. A bare host name will not work as a fetch base in React Native, so check the value in the app config. Anything prefixed `EXPO_PUBLIC_` ends up in the app bundle and must never hold a secret.
 - **E11: one model loaded twice.** The chunker's boundary model and the embedder's dense model are the same `BAAI/bge-m3` here but are loaded separately (Trap 8), so ingest holds two copies in memory.
-- **E12: two folders for one system.** The retrieval service starts from `server.rag.retrieval...` while the scripts live in `server/rag/ragPhase2/` (§2). Whatever connects them (a copy, `RAG_PIPELINE_PATH`, a package import) must stay in step with `retrieval_pipeline.py` and `section_expansion.py`, or the service and `test_retrieval.py` can behave differently.
+- **E12: two folders for one system (updated in v3.7).** The Node backend and the retrieval service sit side by side under `backend-node/server/`, while the RAG scripts are in `ragPhase2/` (§2). Whatever connects `retrieval_service.py` to `retrieval_pipeline.py` and `section_expansion.py` (a copy, `RAG_PIPELINE_PATH`, a package import) must stay in step with them, or the service and `test_retrieval.py` can behave differently.
 
 ### 24.5 File inventory: used, entry point, unused, proposed, or not provided
 
@@ -2814,6 +2992,9 @@ Based on the sources reviewed in rounds 1 to 6. "Used" means imported or called 
 | `backfill_toc_sections.py` | needed for section expansion | §3.8 | keep |
 | `test_retrieval.py` | not on the production path (debug tool) | §3.6 | keep, optional; read Trap 29 |
 | `phase1_ocr.ipynb`, `phase1_llm_parsing.ipynb` | Phase 1 (Colab) | §18.3, §18.4 | keep |
+| `phase1_ocr.py`, `phase1_llm_parsing.py`, `smoke_test.py` | Phase 1 (PC) | §3.9, §18.4a, §26 | keep |
+| `install_test.py` | dependency check, not on the data path | §3.9, §26.5 | keep; fix F5 |
+| `phase1_config.py`, `monkeyocr_runner.py` | imported by the Phase 1 scripts | none needed | keep |
 
 **Library modules (imported; no run instruction needed)**
 
@@ -2824,10 +3005,11 @@ Based on the sources reviewed in rounds 1 to 6. "Used" means imported or called 
 | File or path | Where it is mentioned | Status | Run instruction |
 | --- | --- | --- | --- |
 | `llm_table_normalizer.py` | §16, §17.2 | Imported only when `TABLE_PARSE_MODE="llm"`, which §18.4 recommends against. Its `FACT:` / `ROW:` output is never chunked as a table (I3, P4), so in practice it is **unused**. | none (a notebook toggle) |
-| `phase1_ocr.py`, `phase1_parse.py`, `phase1_run.py`, the `phase1/` package | §21 | **Do not exist.** A plan for running Phase 1 on a PC. | none |
+| `phase1_run.py` (a wrapper that runs both stages and the verifier), the proposed `phase1/` package, `phase1_parse.py` | §21 | **Not built under those names.** `phase1_parse.py` became `phase1_llm_parsing.py`, the package became the single `phase1_config.py`, and `smoke_test.py` covers the verify step; no run-everything wrapper exists. | none |
 | `vlm_pipeline/__init__.py` | §2 | Package marker, never provided. Harmless. | none |
 | `parse.py` | §16.4 | MonkeyOCR's own script, outside this repository. | called by the OCR notebook |
-| `server.js`, `retrieval_service.py`, `LLM-Mobile/` | §3.7 (new) | Real, per the start commands in a `.env`, but **not provided and not documented before v3.6**. | `node server.js`, `python -m uvicorn server.rag.retrieval.retrieval_service:app --reload --port 8001`, `npx expo start -c` |
+| `server.js` | §3.7, §25 | **Provided and reviewed in v3.7.** Start command: `node server.js` from `backend-node/`. | `node server.js` |
+| `retrieval_service.py`, `LLM-Mobile/`, the web UI | §3.7 | Real (start commands and deployment URLs exist), **not provided**. | `python -m uvicorn server.rag.retrieval.retrieval_service:app --reload --port 8001`, `npx expo start -c` |
 | `docs/SETUP.md` | §15 | Referenced, never provided. | none |
 
 **Unused code inside files that are used** (functions, not files)
@@ -2838,7 +3020,7 @@ Based on the sources reviewed in rounds 1 to 6. "Used" means imported or called 
 | `VectorStore.delete_document_group` | no reviewed caller; likely raises `TypeError` anyway (I11) |
 | `section_expansion.embed_heading_prefix` | defined, called by nothing reviewed (S16) |
 
-**Result.** Every provided `.py` file with a CLI is on the pipeline path or is a debug tool with a run instruction. Nothing provided is useless. The unused or non-existent items are `llm_table_normalizer.py` (in practice), the proposed `phase1_*.py` files, the three dead functions above, and the unexplained `OPENROUTER_API_KEY` variable (E8). The only real gap in run instructions was the app side, now in §3.7. This classification covers what has been reviewed; files not provided could add or remove entries.
+**Result.** Every provided `.py` file with a CLI is on the pipeline path or is a debug tool with a run instruction. Nothing provided is useless. The unused or non-existent items are `llm_table_normalizer.py` (in practice), the never-built `phase1_run.py` and `phase1/` package, the three dead functions above, and the unexplained `OPENROUTER_API_KEY` variable (E8). The only real gap in run instructions was the app side, now in §3.7. This classification covers what has been reviewed; files not provided could add or remove entries.
 
 ### 24.6 Corrections to earlier sections made by this round
 
@@ -2852,7 +3034,340 @@ Based on the sources reviewed in rounds 1 to 6. "Used" means imported or called 
 
 ### 24.7 Still needed
 
-1. `server.js`, `retrieval_service.py` and the Expo app's API client: to document how retrieval is called, what `MAX_RETRIEVAL_ROUNDS` does (E9), and how the service imports the retrieval code (E12).
+1. `retrieval_service.py` (the provider side of the contract in §25.6), the Expo app's API client, and the Express helper modules (`visionIntake`, `followUp`, `stepImages`, `responseDetail`, `spokenAnswer`, `auditLogger`, `priorityAdjustmentAgent`, the middleware). Also `docs/API_REFERENCE.md` and `RESPONSE_DETAIL.md`, which `server.js` comments cite; §25 was written from the code alone and may differ from them.
 2. Confirmation of the chunk sizes the live collection was built with (E5), and of the `.env` the Railway service actually uses (E2, E6).
 3. The `ManualImages` registration code and any classification backfill (§13).
 4. One real run of `describe_images.py --dry-run` and `test_retrieval.py` to confirm D6, R3 and the `[SECTION]` log lines (§23.10).
+
+## 25. Backend API and deployment (v3.7): server.js, Railway services, endpoint reference
+
+### 25.1 What was reviewed
+
+`backend-node/server.js` was read in full. It is the Express backend that the app talks to. It also `require`s these modules, named but not provided: `server/services/` (`stepImages`, `followUp`, `auditLogger`, `reportGenerator`, `visionIntake`, `spokenAnswer`, `responseDetail`, `animation/service`), `server/config/firebaseAdmin`, `server/agents/priorityAdjustmentAgent`, `server/middleware/` (`requireAdmin`, `requireUser`, `sanitize`, `validate`, `outputSanitize`) and `server/routes/transcribe`. Comments in `server.js` cite `docs/API_REFERENCE.md` and `RESPONSE_DETAIL.md`; neither was provided, so this section may differ from them. Nothing was executed.
+
+### 25.2 Deployment (Railway) and smoke tests
+
+| Service | URL | Runs |
+| --- | --- | --- |
+| Node backend | `https://llm-maintainancesystem-copy-production-fd77.up.railway.app/` | `backend-node/server.js` |
+| FastAPI retrieval | `https://llm-maintainancesystem-production.up.railway.app/` | `retrieval_service.py` via uvicorn |
+| Web UI | `https://web-app-production-20b1.up.railway.app/` | not provided |
+
+Wiring: app → `EXPO_PUBLIC_API_URL` (Node host + `/api`) → Express → `RETRIEVAL_SERVICE_URL` → FastAPI → Qdrant. On Railway the Node service must have `RETRIEVAL_SERVICE_URL` set to the FastAPI address; the default `http://localhost:8001` only works locally. The two service names differ (`...-copy-production...` and `...-production...`), which suggests two Railway projects (derived). Private networking works only inside one project, so Express probably reaches FastAPI over its public URL, and `server.js` sends no credentials with `/retrieve` and `/filters`. If that service is public, anyone can call it; consider a shared-secret header or one project with private networking (a suggestion, not something found in the code).
+
+```powershell
+$node = "https://llm-maintainancesystem-copy-production-fd77.up.railway.app"
+$rag  = "https://llm-maintainancesystem-production.up.railway.app"
+
+Invoke-RestMethod "$node/api/health"       # {status: ok}; does NOT test the retrieval service
+Invoke-RestMethod "$node/api/documents"    # catalogue via Express -> FastAPI; check that ok is True
+Invoke-RestMethod "$rag/filters"           # the same call straight to FastAPI
+
+# a real question (creates an audit_logs record, may raise an alert task: use a test userId)
+$body = @{ query = "What is the cooling capacity?"; role = "intermediate"; userId = "smoke-test"; sessionId = "smoke-1" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$node/api/query" -ContentType "application/json" -Body $body
+```
+
+`validate` (not provided) may require more fields than the example sends. `/api/documents` returns `ok: false` with empty lists when the retrieval service is down, still with HTTP 200.
+
+### 25.3 Endpoint reference
+
+| Method | Path | Auth | Middleware | Purpose |
+| --- | --- | --- | --- | --- |
+| POST | `/api/query` | none | JSON 12 MB, `sanitize`, `validate`, `outputSanitize` | the main question flow (§25.4) |
+| POST | `/api/...` (transcribe router) | not visible | | speech to text for hands-free mode; paths are inside `routes/transcribe.js` |
+| POST | `/api/chat-title` | none | `sanitize` | 2 to 5 word title from the first question and answer |
+| POST | `/api/timer-event` | none | `sanitize` | record that a mandated wait was observed |
+| POST | `/api/report` | none | `sanitize` | generate and store a repair report for a session |
+| GET | `/api/report/:sessionId` | none | | fetch a stored report |
+| POST | `/api/approve` | none | | mark an `audit_logs` session approved |
+| POST | `/api/reject` | none | | mark it rejected, with an optional reason |
+| PATCH | `/api/users/:uid/password` | `requireAdmin` | | set another user's password |
+| DELETE | `/api/users/:uid` | `requireAdmin` | | delete the Auth account, then the `Users` document |
+| POST | `/api/animate` | `requireUser` | JSON 2 kB | draw an animation for an earlier answer |
+| GET | `/api/health` | none | | `{status: "ok"}` |
+| GET | `/api/documents` | none | | the filter catalogue from the retrieval service |
+
+Notes by endpoint:
+
+- **`/api/chat-title`**: body `question` (required, cut to 500 characters) and `answer`; model `ANSWER_MODEL` with `reasoning_effort: none`; returns `{title}`, at most 60 characters, `"New Chat"` when there is nothing to name. Errors: 400 (no question), 500 (no key or exception), or the OpenAI status.
+- **`/api/timer-event`**: body `sessionId`, `label`, `seconds`, `completedAt`; calls `logTimerEvent`; returns `{status: "recorded", entry}`; errors use the thrown `status` or 500.
+- **`/api/report`**: body `sessionId`, `userId`, `userEmail`, `role`; returns whatever `generateRepairReport` returns and stores it in `repair_reports`. `validate` and `outputSanitize` are deliberately not used (the code comment explains why: HTML-escaping would corrupt the preview).
+- **`GET /api/report/:sessionId`**: 404 when no report exists, 503 when Firebase Admin is not configured.
+- **`/api/approve`, `/api/reject`**: body `sessionId` (required), `reviewedBy` (default `admin`), `reviewedAt`, and for reject `reason`. Update the `audit_logs` document: `status`, `reviewed_by`, `reviewed_at`, `last_updated`, and `rejection_reason` when given. Timestamps are UTC strings in `YYYY-MM-DD HH:MM:SS`. Errors: 400, 503, 500.
+- **`PATCH /api/users/:uid/password`**: `uid` must match `[A-Za-z0-9_-]{1,128}`; `password` at least 6 characters; 404 when no Auth account; the password is never logged.
+- **`DELETE /api/users/:uid`**: cannot delete yourself; deletes the Auth record first and the Firestore document second, so a half-failure leaves a visible, retryable document rather than an orphaned Auth account; returns `{status: "deleted", uid, firestore, auth}`.
+- **`/api/animate`**: body `animationRef` (32 hex characters, issued by `/api/query`); the evidence stays on the server; returns the status and body from `animations.requestAnimation(ref, caller.uid)`.
+- **Body errors**: an oversized body returns 413 (`image_too_large` on `/api/query`, `payload_too_large` elsewhere); malformed JSON returns 400 `invalid_json`; anything else 500 `internal_error`.
+
+### 25.4 POST /api/query in detail
+
+**Request body**
+
+| Field | Meaning |
+| --- | --- |
+| `query` | the question (required; 400 if empty) |
+| `role` | `beginner`, `intermediate`, `expert` or `admin`; anything else uses the default prompt. Taken from the client (B1) |
+| `userId`, `userEmail`, `sessionId` | identity and chat session, used for the audit record and priority task |
+| `docGroup`, `classification`, `category1`, `category2` | explicit filters from the app; text-matched filters win over them |
+| `imageBase64` or `images[]` | one or several base64 JPEG photos (photo-and-ask); limit 12 MB per request |
+| `confirmedModel` | a model the technician already confirmed in this chat; trusted only if it exactly names a model in the catalogue |
+| `voice` | `true` for hands-free: standard detail and a spoken answer |
+| `quote` | `{text}`: a passage from an earlier answer the question is about |
+| `previous` | the previous question and answer, for a follow-up (ignored when `quote` or a photo is present) |
+| `detail` | `brief`, `standard` or `detailed` |
+| `animate` | `true` to receive an `animationRef` for a procedural answer |
+
+**Flow**
+
+1. Middleware: `sanitize`, `validate`, then `outputSanitize` on the response. JSON limit 12 MB on this route only.
+2. Work out the detail level: Brief becomes Standard unless `BRIEF_ANSWERS_ENABLED` is `true`; `voice` or `EFFORT_LEVELS_ENABLED=false` force Standard.
+3. Reject an empty query (400) and a missing `OPENAI_API_KEY` (500 `server_misconfigured`).
+4. `GET /filters` on the retrieval service (the catalogue), on every request (B5).
+5. `extractFilters` (JavaScript): for each of group id, file name, classification, category 1, category 2 and model number, the first known value contained in the lower-cased question becomes a filter. A date in the question (`YYYY-MM-DD` or `D/M/YYYY`) becomes `date_added`.
+6. A `confirmedModel` that is in the catalogue becomes the trusted model.
+7. **Photo intake** (`resolveVisualIntake`) when photos are attached: read the nameplate or fault code, check the catalogue. Outcomes: `proceed` (the read model becomes the model filter and the photo findings are added to the search text), a 200 `needsInput` (`ask_photo`, `ask_model`, `no_manual`, `conflict`), or a 503 service failure.
+8. A `quote` is appended to the search text; a follow-up (`previous`) is searched twice in parallel, on its own and combined with the previous question, and the results are merged.
+9. Filters sent to retrieval: `document_group_id` (text match, else `docGroup`), `filename`, `classification`, `category_level_1/2` (text match, else app value), `model_number` (photo model, else text match, else the trusted confirmed model when there is no photo), `date_added`. No `top_k` is sent (B9).
+10. **Retrieve round 1**: 503 `retrieval_unavailable` if the service fails. If a photo or a confirmed model scoped the search and nothing came back, return 200 `needsInput: "no_context"` rather than answer without a manual.
+11. **System prompt** = role prompt + timer instruction (`[[TIMER:seconds|label]]`, at most three, only for real waits) + citation instruction (`[[p:NNN]]`) + quote rules + follow-up rules + detail rules.
+12. **Answer loop** (at most `MAX_RETRIEVAL_ROUNDS`): the model returns `{sufficient, answer, follow_up_query}`. If `sufficient` is false and rounds remain, search again with `follow_up_query` (same filters), merge the context blocks by `chunk_id` and sources by group, file and page, and ask again. The last round is forced to answer. Photos go to round 1 only. A failed second search is logged and the answer is forced from round 1.
+13. Image URLs from image chunks are copied onto the matching sources so a cited image page always shows a picture.
+14. `plainMeasurements(text)` normalises the answer. In parallel: the optional **Brief** answer (a second model call, shown only if it finished, every figure and code in it appears in the evidence, and it keeps the full answer's safety items; otherwise `detailFallback` explains why) and **step extraction** (a structured call over the finished answer, with only reference images from the answer's own manual).
+15. **Step extraction** returns `is_procedural` and steps with `title`, `description`, `warning_level` (`none`, `caution`, `critical`), `tools_required`, a matched reference `image_id` with a reason, `photo_required` (conservative, with a one-sentence `photo_instruction`) and `timer_seconds`/`timer_label` (kept only between 5 s and 2 h). Timer markers are stripped from titles and descriptions.
+16. **Alert agent** (`detectAlerts`, rule-based on the answer text) and **audit log** and **priority agent** run in parallel before the reply. Critical keywords: loto, lockout, tagout, high voltage, electrical hazard, life-threatening, fatal, electrocution. Warning keywords: warning, caution, ppe, personal protective equipment, hazard, danger, high risk, critical safety, do not operate.
+17. With `voice: true`, `generateSpokenAnswer` produces a spoken form (validated against the full answer, §5 of the post-answer agents).
+18. With `animate: true`, voice off, a procedural answer and at least one step, an `animationRef` is issued; nothing is drawn until `/api/animate` is called.
+19. A `[TIMING]` log line records stage times in milliseconds (no question or answer text).
+
+**Success response**
+
+| Field | Notes |
+| --- | --- |
+| `text` | the answer shown to the technician (Brief text when Brief was accepted) |
+| `responseDetail`, `detailFallback`, `fullText` | the detail actually shown; why Brief fell back (`incomplete`, `unverified_figures`, `missing_safety_detail`); the Standard answer behind an accepted Brief |
+| `isProcedural`, `steps[]` | step cards: `title`, `description`, `warning_level`, `tools_required`, `image_url`, `image_document`, `image_group`, `image_page`, `image_model`, `photo_required`, `photo_instruction`, `timer_seconds`, `timer_label` |
+| `animationRef` | only when issued |
+| `sources`, `context_blocks` | merged across rounds; the client receives the retrieved manual text (B14) |
+| `reasoning` | a fixed string naming the model |
+| `alert` | `{level, icon, title, reason}` or `null` |
+| `priorityTask` | the priority agent's result |
+| `identifiedModel`, `imageAttached` | when a photo was attached |
+| `spokenText`, `spokenUnavailable` | when `voice` is `true` |
+
+String values pass through `outputSanitize`, which HTML-escapes them (per the comment in `/api/report`), so the client must decode them before display (derived).
+
+**Non-answer responses**
+
+| Status | Body | When |
+| --- | --- | --- |
+| 200 | `{text, sources: [], needsInput, candidates, readModel, imageAttached}` | `needsInput` is `ask_photo`, `ask_model`, `no_manual`, `conflict` (intake) or `no_context` (nothing retrieved under a photo or confirmed-model scope) |
+| 400 | `{error}` | empty query |
+| 413 | `{error, code: "image_too_large"}` | body over 12 MB |
+| 500 | `{error, code: "server_misconfigured"}` | no OpenAI key |
+| 502 | `{error, code: "answer_unavailable", retryable: true}` | OpenAI returned an error |
+| 503 | `{error, code, retryable: true, imageAttached?}` | catalogue or vision failure (reason from intake), `retrieval_unavailable`, or `answer_unavailable` (OpenAI unreachable) |
+| 500 | `{error, code: "internal_error"}` | anything unexpected |
+
+### 25.5 Retrieval rounds and detail levels
+
+`MAX_RETRIEVAL_ROUNDS` is the total number of retrieval rounds per question, default 2 (resolves E9). With 2, a question costs one extra retrieval call and one extra answer call only when the model reports the context insufficient. With 1 the model is forced to answer after round 1 (Trap 30). `ANSWER_MODEL` (default `gpt-6-luna`) serves the answer, the Brief answer, step extraction and the chat title. A normal question therefore makes these model calls: answer (one per round), step extraction, plus vision intake (photo), the Brief call (Brief only), spoken answer (voice), the priority agent (alerts) and the title (once per chat). Reasoning effort for the answer and for step extraction is `low` unless `ANSWER_REASONING_EFFORT` or `STEPS_REASONING_EFFORT` says otherwise.
+
+### 25.6 Contract with the retrieval service
+
+Express uses two endpoints of `retrieval_service.py` (the service itself was not provided, so this is the consumer's view):
+
+| Call | Request | Response used by Express |
+| --- | --- | --- |
+| `GET /filters` | none | `document_group_ids`, `filenames`, `classifications`, `category_level_1`, `category_level_2`, `model_numbers` |
+| `POST /retrieve` | `{question, document_group_id, filename, classification, category_level_1, category_level_2, model_number, date_added}`, with null for unused filters and no `top_k` | `context_blocks[]` (`chunk_id`, `chunk_type`, `page`, `document_group_id`, `filename`, `score`, `text`, `image_url`) and `sources[]` (`document_group_id`, `filename`, `page`, `images[]` of `{url, caption, description}`) |
+
+Express builds its own prompt from the merged blocks (the service's `build_prompt` sees one round only). Blocks with a score above 0 are labelled with their score; score-0 blocks are labelled `(context parent)` for parents and `(same section, page order)` for everything else, which matches §22.4. `chunk_id` is returned by the service so that rounds can be de-duplicated.
+
+### 25.7 Other behaviour worth knowing
+
+- **Prompt and logging side effects:** every query writes the last round's prompt to `backend-node/latest_prompt.txt`, logs the question, the first 200 characters of every context block, the available images and the generated steps (B8).
+- **Roles:** four role prompts (`beginner`, `intermediate`, `expert`, `admin`) and a default; the beginner prompt requires plain language, one action per step, safety warnings, and a "Not in the manual:" line for anything the extracts lack.
+- **Spoken answers and animation** are separate modules; only their call sites are visible here.
+
+### 25.8 Findings B1–B16
+
+- **B1: authentication gaps** (Trap 31). Only `requireAdmin` (user password, user delete) and `requireUser` (`/api/animate`) are applied. `/api/query` trusts `role`, `userId` and `userEmail` from the body, and `/api/approve`, `/api/reject`, `/api/report`, `/api/chat-title`, `/api/timer-event` and `/api/documents` have no auth middleware. Anyone who knows a `sessionId` can approve or reject its audit record. This is what the "[GAP]" in the architecture notes refers to, and it is wider than "question and review trust the client role".
+- **B2: filters come from the question text** (Trap 33). The Python `extract_filters` is dead (§10 #1), but the Express `extractFilters` does the job: substring match against the catalogue, first hit wins, no word boundaries. A classification named `MANUAL` matches any question containing "manual".
+- **B3: a non-numeric `MAX_RETRIEVAL_ROUNDS` leaves the loop unbounded** (derived). `parseInt` gives `NaN`, `round >= NaN` is false, and a model that keeps reporting the context insufficient keeps searching. A value of `0` behaves like 1.
+- **B4: any model filter removes image chunks** (derived, from I13). A photo-read or confirmed model sets `model_number`, which image points do not carry, so image chunks return nothing and reference images reach the answer only through each source's attached `images[]`.
+- **B5: the catalogue is fetched on every question** (derived). `GET /filters` is called per request; if the service implements it with `get_known_filters` it scrolls the whole collection each time (I15). A failed catalogue call returns `ok: false` with empty lists; only photo intake checks that flag, so a typed question carries on with no text-matched filters and with the confirmed model ignored, silently widening the search.
+- **B6: alert false positives** (Trap 32). The substring `ppe` is in "stopped", "dropped" and "tripped". `role` is not used by `detectAlerts`. Critical keywords such as `loto` are also plain substrings.
+- **B7: the post-answer agents run before the reply.** The audit log and the priority agent are awaited, so their latency is part of the user's wait (the `recordsMs` timing).
+- **B8: debug side effects on every request.** `latest_prompt.txt` is a single shared file (concurrent requests overwrite each other; Railway's disk is ephemeral), it contains manual text and the question, and the console logs include the question and context excerpts, so production logs hold user text.
+- **B9: `RETRIEVAL_TOP_K` does nothing in Express.** `DEFAULT_TOP_K` is read and never used, and `top_k` is not sent, so the retrieval service's own `RETRIEVAL_TOP_K` decides.
+- **B10: a typed question with no context still reaches the model.** The "refuse to answer unsupported" guard applies only to photo or confirmed-model scoping (derived). Otherwise the prompt says "(no context retrieved)" and the model is told to say so if the context is insufficient.
+- **B11: follow-ups double the retrieval calls.** Both searches run in parallel and are merged, own results first.
+- **B12: a failed second round is tolerated, a failed first round is not.** Round 2 failure forces an answer from round 1; round 1 failure is a 503.
+- **B13: Brief answers are validated, not trusted.** They are shown only if complete, grounded in the evidence and safety-preserving; otherwise the full answer is shown with `detailFallback`. A Brief request costs a second full model call.
+- **B14: the client receives the retrieved manual text.** `context_blocks` are returned in full with every answer (large payloads, and the whole evidence is visible to any caller, B1).
+- **B15: `/api/health` checks nothing.** It does not touch the retrieval service, Firebase or OpenAI; use `/api/documents` (look at `ok`) for a chain check.
+- **B16: HTML-escaped responses.** `outputSanitize` escapes response strings on `/api/query`, so clients must decode them (derived from a comment in the report route; the module was not provided).
+
+### 25.9 Corrections to earlier sections made by this round
+
+1. **§2 and §3.7:** the repository layout and start paths are corrected (`backend-node/server.js`, with `server/` beneath it).
+2. **E9, §7.9, §20.5:** `MAX_RETRIEVAL_ROUNDS` and the other Express variables are now known.
+3. **§10 and the architecture notes:** "filters come from explicit parameters" is true of the Python service, but the parameters are filled by Express's text matching (§25.4 step 5), the photo intake and the app.
+4. **Spec item "verify Firebase token (admin actions only)":** true only for user deletion, password reset and `/api/animate`; approve and reject are open (B1).
+5. **"One extra retrieval round":** conditional on `MAX_RETRIEVAL_ROUNDS` being at least 2 (Trap 30).
+
+### 25.10 Still needed
+
+1. `retrieval_service.py`, to confirm the `/retrieve` and `/filters` contract from the provider side and how `/filters` is built.
+2. The Express helper modules, above all `visionIntake`, `sanitize`, `validate`, `outputSanitize`, `priorityAdjustmentAgent` and `auditLogger`.
+3. `docs/API_REFERENCE.md` and `RESPONSE_DETAIL.md`, to reconcile with this section.
+4. The Railway variables for both services (especially `RETRIEVAL_SERVICE_URL`, `MAX_RETRIEVAL_ROUNDS`, `RETRIEVAL_SCORE_MIN`, `MODEL_LOCAL_PATH`, `QDRANT_*`), since local `.env` values do not decide production behaviour.
+5. The web UI's API calls.
+
+## 26. Phase 1 on a PC (v3.8): smoke_test.py, install_test.py, phase1_ocr.py, phase1_llm_parsing.py, phase1_config.py, monkeyocr_runner.py
+
+### 26.1 Summary and what is verified
+
+| | |
+| --- | --- |
+| Situation | Phase 1 OCR only ran on Colab, and there was no way to check an install before handing the project over. |
+| Task | A one-command smoke test for Phase 1: set up the environment, install dependencies, download MonkeyOCR, run OCR, parsing and verification on a sample PDF, and end in a clear pass/fail report. |
+| Action | `smoke_test.py` with a separate `install_test.py`. It detects the CUDA version and installs the right dependencies on Windows (tested with Adil on his CUDA 13 laptop; he helped fix the final version). The notebooks were converted into `phase1_ocr.py` and `phase1_llm_parsing.py`, with every setting in a `.env` read by `phase1_config.py`. A `monkeyocr_runner.py` works around MonkeyOCR's hard-coded FlashAttention. |
+| Result (reported) | On the friend's machine the CUDA 13 install, GPU detection (RTX 5060, torch 2.10.0+cu130), the 3 GB weights download and the preflight import checks passed. |
+
+**Not covered by that report, so not claimed here:** the OCR, parsing and verify stages of the smoke test, its final `OVERALL: PASS` line, and any comparison of the PC output with a Colab run (§21.6). Attach `_smoke_test/smoke_report.json` from the successful run to record an overall PASS. This section is read from source; nothing was executed.
+
+### 26.2 Files
+
+| File | Role |
+| --- | --- |
+| `smoke_test.py` | bootstrap and end-to-end smoke test; also the shared install logic |
+| `install_test.py` | install-only test; imports the install logic from `smoke_test.py` |
+| `phase1_config.py` | all settings, from `.env` (§7.10) |
+| `phase1_ocr.py` | OCR stage, script form of `phase1_ocr.ipynb` |
+| `phase1_llm_parsing.py` | parsing and extraction stage, script form of `phase1_llm_parsing.ipynb` |
+| `monkeyocr_runner.py` | runs MonkeyOCR's `parse.py` with an attention fallback (§26.9) |
+| `requirements_cu12.txt`, `requirements_cu13.txt` | Colab `pip freeze` dumps, kept next to `smoke_test.py`; not provided |
+| `scripts/` | the helper scripts of §17.2, unchanged |
+
+### 26.3 Quick start
+
+```powershell
+cd <phase1 folder>
+python smoke_test.py --root . --clean
+# afterwards, for real work:
+python phase1_ocr.py --doc-group <group> --classification MANUAL
+python phase1_llm_parsing.py
+python phase1_ocr.py --status ; python phase1_llm_parsing.py --status
+```
+
+Keep `requirements_cu12.txt` and `requirements_cu13.txt` next to `smoke_test.py`; the script exits with an error if the one for your CUDA version is missing.
+
+### 26.4 smoke_test.py in detail
+
+**Order of work**
+
+1. Resolve `--root`. If `root/server/rag/phase1` exists the script stops (it means a relative path was given from inside the target folder). Create `_smoke_test/`.
+2. `hide_from_git`: append `MonkeyOCR/`, `_smoke_test/`, `data/smoke_test/`, `output/`, `checkpoint/` and `content_extraction/` to `.git/info/exclude` (local only). Virtual environments and `_install_test/` are not included (F8).
+3. **Virtual environment** (skipped when `SMOKE_TEST_VENV_ACTIVE=1`, which the script sets for itself):
+   - Read the driver's maximum CUDA version from `nvidia-smi` (handles `CUDA Version` and `CUDA UMD Version`); 13 or higher selects the cu13 profile, anything else, or no `nvidia-smi`, selects cu12 (F18).
+   - Create `.venv_cu{12|13}_Maintaince-copilot` next to `smoke_test.py`.
+   - Reuse it if its marker file matches the requirements file's size and modification time **and** `torch.cuda.is_available()` is true; otherwise install.
+   - After a successful install, restart the same command inside the venv. A failed install writes the report, optionally asks an LLM to explain it (F7), and exits 1.
+4. **Bootstrap:** create `data/`, `scripts/`, `checkpoint/`, `output/`, `content_extraction/`; create the CSV with a header if missing; create `data/smoke_test/`; copy `--pdf` or generate a 2-page sample PDF (a model number, capacities and a small table); append the `smoke_test,<pdf>,MANUAL` row (F1).
+5. **MonkeyOCR:** clone into `root/MonkeyOCR` if `parse.py` is missing (needs `git`), download `MonkeyOCR-pro-3B` weights (about 3 GB) with `tools/download_model.py` if no `Recognition`/`Structure` folder exists under `model_weight/` or `weights/`, and create a `weights` junction (Windows `mklink /J`) or symlink pointing at `model_weight`. `--no-download-weights` also disables the clone.
+6. **Preflight** (fails the run on any `FAIL`): Python at least 3.10; the required files exist (`data/data_information.csv`, the three helper scripts, `phase1_config.py`, `phase1_ocr.py`, `phase1_llm_parsing.py`, `monkeyocr_runner.py`); `verify_extraction.py` is found in the root, in `../ragPhase2/` or via `--verify-script`; the CSV has the three required columns and its PDFs exist (missing PDFs only warn); MonkeyOCR and its weights are present; `pymupdf`, `bs4`, `pandas`, `torch` and `paddle` are importable; CUDA is available; `import torch, paddle` works in one process (the reverse order only warns).
+7. **Stage 1 OCR:** `phase1_ocr.py --env-file _smoke_test/smoke.env --limit N` (timeout 3600 s).
+8. **Stage 2 parsing:** `phase1_llm_parsing.py --env-file ... --limit-pages N` (timeout 3600 s), then check that `content_extraction/MANUAL/smoke_test/**/page_*/processed_content.txt` exist and are non-empty.
+9. **Stage 3 verify:** run `verify_extraction.py` with `EXTRACTION_DIR=root/content_extraction` (timeout 120 s).
+10. Summary, `OVERALL: PASS|FAIL`, report file, exit code 0 or 1. With `--clean`, remove the smoke artifacts (the group's data, output and extraction folders, its checkpoint entries and its CSV row).
+
+`smoke.env` contains only `PHASE1_ROOT`, `DOC_GROUP_FILTER=smoke_test`, `CLASSIFICATION_FILTER=MANUAL` and `TABLE_PARSE_MODE=text`; everything else uses the defaults of §7.10 (real environment variables still override it, F4).
+
+**Install steps (shared with `install_test.py`)**
+
+| Profile | Steps |
+| --- | --- |
+| cu13 | pip upgrade; remaining packages from the filtered freeze; `paddlepaddle-gpu` from the `cu130` Paddle index; `paddlex`; uninstall the torch stack (removes any CPU wheel pulled in earlier); install `torch`, `torchvision`, `torchaudio` from the `cu130` PyTorch index (the file's pins are used only if torch is 2.9 or newer, otherwise 2.10.0 / 0.25.0 / 2.10.0); `beautifulsoup4` |
+| cu12 on Windows | pip upgrade; torch stack from the PyTorch index (tag `cu129` for torch 2.8 or newer, `cu128` for older); `paddlepaddle-gpu` from the Paddle index (`cu129`); remaining packages; `beautifulsoup4` |
+| Linux cu12, or `--raw-requirements` | the requirements file verbatim, then `beautifulsoup4` |
+
+The filter drops `nvidia-*` packages, `triton` on Windows, the torch trio and `paddlepaddle-gpu` from the freeze, because they cannot be installed from PyPI there. If pip reports a resolver conflict on a `-r` step, the step is retried with `--no-deps` so the pins install exactly as written, `pip check` is run, and only dependencies reported as missing are installed, constrained to the pins. On Windows, `align_cudnn` then matches the `nvidia-cudnn-cu13` or `-cu12` package to the cuDNN version torch uses, because two different cuDNN 9 sets in one process fail with `WinError 127`. Torch and Paddle are given matching CUDA tags whenever a matching pair exists for the same reason (two different `cublas64_12.dll` copies). Finally the venv must pass `torch.cuda.is_available()`.
+
+**Report** `_smoke_test/smoke_report.json`: `bootstrap`, `monkeyocr`, `preflight`, `stages` (`ocr`, `parsing`, `verify`, each with `ok` and a log tail), `overall`, `started_at`, `finished_at`. Skipped stages are absent and therefore not counted (F11). Other files in `_smoke_test/`: `pip_install.log` (the only full log), `requirements_cu{N}.filtered.txt`, `pins.constraints.txt` (only after a `--no-deps` retry), `smoke.env`.
+
+### 26.5 install_test.py
+
+Runs the same install steps in its own venv (`..._installtest`), then checks imports in that venv, torch/paddle import order, `pip check` output and, with `--require-gpu`, GPU availability. It does not need a GPU, MonkeyOCR or weights, so it works on AMD, Intel or CPU-only machines; `--cuda 12|13` forces the profile because `nvidia-smi` is absent there. `--torch-tag` and `--paddle-tag` override the wheel index tags (for example `cu129`, `cu130`); `smoke_test.py` has no such flags. Output: `_install_test/install_report.json` and `pip_install.log`. The probe list covers numpy, torch, torchvision, torchaudio, paddlex, cv2, pymupdf, bs4, pandas, transformers, lmdeploy, qwen_vl_utils, huggingface_hub, openai, qdrant_client, pdf2image, pypdfium2, accelerate, peft, a Jupyter kernel, and for cu13 `doclayout_yolo` and `albumentations`. See Trap 37 and F5 for why the final verdict cannot currently be PASS.
+
+### 26.6 phase1_config.py
+
+Builds a `Settings` object from flags, the real environment, the `.env` and defaults (§7.10). Validation errors are raised as `SetupError` and printed without a traceback by both scripts (exit code 2). Rules worth knowing: `TABLE_PARSE_MODE` must be `text` or `llm`; `MONKEYOCR_BACKEND` must be one of the listed backends; integers that cannot be parsed give a clear error; `OCR_LIMIT`, `OCR_PAGE_TIMEOUT` and `PARSE_MAX_PAGES` treat empty, `none`, `null` and `0` as "no limit". It also provides `print_checkpoint_status`, which replaces the notebooks' inspection cells (`--status`), and `setup_console`, which forces UTF-8 output (the Windows console problem of Trap 6).
+
+### 26.7 phase1_ocr.py versus the notebook (§16.4)
+
+| Topic | Notebook | Script |
+| --- | --- | --- |
+| Paths, filters, DPI | notebook constants, Drive | `.env` and flags (§7.10) |
+| Checkpoint | `ocr_checkpoint.json` | same layout and key (`group\|CLASS\|stem`) |
+| MonkeyOCR call | `python parse.py ...` in the repo folder | `{MONKEYOCR_PYTHON} monkeyocr_runner.py <page.png> -o <temp> [-c config]` in the repo folder, UTF-8 forced, optional per-page timeout |
+| Backend | MonkeyOCR's own config | on Windows a copy of `model_configs.yaml` with the `transformers` backend (first `backend:` line replaced) is written to `output/monkeyocr_config.yaml` and passed with `-c`; lmdeploy needs Triton, which does not run on Windows |
+| Repo and weights | copy cell, clone cell | clone if missing and `MONKEYOCR_AUTO_CLONE`; stop with the exact download command if weights are missing; optional one-off copy to `MONKEYOCR_LOCAL_COPY` |
+| Error text kept per failed page | first 500 characters of stderr raised, 300 stored | the last traceback or last error lines (up to 1500 characters) are raised, the last 300 characters stored |
+| Unopenable PDF | printed and skipped (P10) | same |
+| `LIMIT` | P1 | same logic, so P1 still applies (F3) |
+| Exit code | n/a | 0, 1 (failed pages) or 2 (setup error) |
+
+### 26.8 phase1_llm_parsing.py versus the notebook (§16.5)
+
+| Topic | Notebook | Script |
+| --- | --- | --- |
+| Input | OCR checkpoint, CSV, Drive | same files from `PHASE1_ROOT`; only OCR-`completed` files are listed |
+| Per-page steps | TOC detect, strip image tags, convert tables, clean, write | same helper calls, same order |
+| Stale `failed_pages` (P2) | blocks completion after a successful retry | fixed: `mark_page_done` removes the failure |
+| Page limit | n/a | `--limit-pages` / `PARSE_MAX_PAGES`, with the Trap 35 side effect |
+| llm mode | loads Qwen in the notebook | loads `Qwen/Qwen3.5-4B` in fp16 with `device_map="auto"`, `trust_remote_code=True` (F12) |
+| Table mode recorded | at file completion (P3) | same |
+| Exit code | n/a | 0, 1 (failed pages) or 2 (setup error) |
+
+The remaining notebook findings (P4, P8, P11 to P18) come from the unchanged helper scripts and still apply.
+
+### 26.9 monkeyocr_runner.py
+
+MonkeyOCR's `transformers` backend hard-codes `attn_implementation="flash_attention_2"` on CUDA, and `flash-attn` has no Windows wheels. When `flash_attn` is not importable, the runner replaces that value with PyTorch's built-in `sdpa` by wrapping `PreTrainedModel.from_pretrained`, then runs `parse.py` through `runpy` with the original arguments. Where `flash-attn` is installed nothing changes. The fix lives in the runner instead of the clone, so a fresh `git clone` on another machine keeps working. It must be started from inside the MonkeyOCR folder (it exits otherwise), which `phase1_ocr.py` does. It acts only on calls that pass the value as a keyword argument, and only when `flash_attn` is absent (F14).
+
+### 26.10 Findings F1–F17
+
+- **F1: the smoke test changes real project files** (Trap 34). It appends a row to the real manifest and writes into the real `data/`, `output/`, `checkpoint/` and `content_extraction/` folders. `--clean` removes the group's folders, checkpoint entries (any key containing `smoke_test`) and the CSV row, but not the venv, `_smoke_test/` or the MonkeyOCR clone.
+- **F2: page-limited parsing completes the file** (Trap 35).
+- **F3: P1 survives the port.** `OCR_LIMIT=N` keeps every PDF of the first N-1 groups but only the first PDF of the Nth group. The `--limit` help text ("only the first document group") is therefore only true for single-PDF groups.
+- **F4: environment precedence surprises** (Trap 36). A mistyped `--env-file` falls through to another `.env`; real environment variables (for example a leftover `DOC_GROUP_FILTER` in the shell) override the `.env`, and also override `smoke.env`.
+- **F5: `install_test.py` cannot pass** (Trap 37; derived, not run). `REQUIRED` contains `nbformat`, `nbconvert` and `ipykernel`, but the check script probes none of them, so they are always "not ok". Add probes, or remove the names, and re-run.
+- **F6: `--pages` limits parsing only.** OCR still processes the whole sample PDF, so a long `--pdf` makes stage 1 slow and can hit its 3600 s timeout. `--limit` counts document groups.
+- **F7: the failure explanation sends logs to OpenAI.** When a stage fails and `OPENAI_API_KEY` is set in the real environment (a key only in `.env` is not seen, because `smoke_test.py` does not load it), log tails are posted to the OpenAI API with a fixed `gpt-4o-mini` model, with no confirmation prompt. Logs can contain local paths and error text.
+- **F8: git hygiene is partial.** The venvs (created next to `smoke_test.py`, not under `--root`), `_install_test/` and the install marker are not added to `.git/info/exclude`. `APP_NAME` is spelled `Maintaince-copilot`, so the venv names carry that spelling; renaming it creates fresh venvs.
+- **F9: MonkeyOCR is cloned unpinned.** The clone takes the repository's current head, so a later upstream change can alter behaviour. `--monkeyocr-model` affects only the weights download; `phase1_ocr.py` accepts any non-empty weights folder.
+- **F10: some imports are unchecked.** `tqdm` is used by both scripts and `accelerate` by llm mode, but neither is in `EXTRA_PACKAGES` or the preflight; they rely on the requirements freeze (derived).
+- **F11: the verdict is narrower than it looks.** Stage 3 runs the verifier over the whole `content_extraction/` tree, so problems in existing real data can fail the smoke test. Skipped stages are not counted in `overall`. A MonkeyOCR `fail` entry does not change `overall` directly (the preflight does).
+- **F12: `trust_remote_code=True`** in llm mode executes code shipped with the model repository.
+- **F13: no per-page OCR timeout by default.** One hung page blocks the run until you stop it; set `OCR_PAGE_TIMEOUT`. Note `0` also means none.
+- **F14: the FlashAttention fallback is narrow.** It applies only when `flash_attn` is absent; a broken installed `flash-attn` is not worked around, and a model loaded through a path that does not pass the keyword is not patched.
+- **F15: Phase 1 and Phase 2 `.env` files collide** (Trap 38).
+- **F16: smoke reports keep only log tails.** Each script's output is cut to its last 40 lines in the report (15 on screen). Run the script directly to see everything.
+- **F17: the CUDA profile follows the driver, not the toolkit.** `nvidia-smi` reports the maximum CUDA version the driver supports. A machine without an NVIDIA driver is treated as cu12 and then fails the CUDA check, which is intended for `smoke_test.py` (OCR needs a GPU) and the reason `install_test.py --cuda` exists.
+
+### 26.11 Corrections to earlier sections made by this round
+
+1. **§21:** built, not planned; mapping from plan to code: `phase1_ocr.py` (built), `phase1_parse.py` (built as `phase1_llm_parsing.py`), config module (a single `phase1_config.py`), `phase1_run.py` (not built; `smoke_test.py` runs all stages once on a sample only), CSV validation (in `smoke_test.py` preflight and `build_work_items`), verify step (smoke test stage 3), forced UTF-8 output (`setup_console`).
+2. **§21.4 stage B and §21.7:** OCR on Windows with an NVIDIA GPU is reported to work (RTX 5060, CUDA 13). Still unknown: the Python version and the MonkeyOCR commit.
+3. **§16.7:** P2 is fixed in the script; P1 and P5 remain; P3, P4, P8, P10 to P18 are unchanged.
+4. **§20.1, §24.5, §7.9:** updated to point at §26 and §7.10.
+
+### 26.12 Still needed
+
+1. `_smoke_test/smoke_report.json` from the successful run, to record the OCR, parsing and verify stages and an overall PASS.
+2. `.env.example`, `requirements_cu12.txt` and `requirements_cu13.txt` (the pins that were tested).
+3. The Python version used on the CUDA 13 machine and the MonkeyOCR commit that worked.
+4. The Colab-versus-PC comparison of one small group (§21.6).
+5. A decision on F5 (fix `install_test.py`) and on adding a run-everything wrapper.
