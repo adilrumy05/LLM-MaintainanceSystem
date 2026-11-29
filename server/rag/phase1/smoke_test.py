@@ -33,15 +33,16 @@ REQUIRED_FILES = {
     "scripts/general_processor.py":                  "helper script",
     "scripts/general_content_extractor.py":          "helper script",
     "scripts/html_table_converter.py":               "helper script",
-    "phase1_ocr.ipynb":                              "OCR notebook",
-    "phase1_llm_parsing.ipynb":                      "parsing notebook",
+    "phase1_config.py":                             "shared pipeline config",
+    "phase1_ocr.py":                                 "OCR script",
+    "phase1_llm_parsing.py":                         "parsing script",
     # verify_extraction.py is checked separately (it may live in ../ragPhase2/)
 }
 LLM_ONLY_FILES = {"scripts/llm_table_normalizer.py": "LLM table normalizer (LLM mode only)"}
 CSV_REQUIRED_COLUMNS = ["document_group_id", "filename", "classification"]
 
-# Not in the Colab freeze but needed to run the notebooks locally.
-EXTRA_PACKAGES = ["ipykernel", "nbformat", "nbconvert", "beautifulsoup4"]
+# Additional package used by the pipeline helper scripts.
+EXTRA_PACKAGES = ["beautifulsoup4"]
 
 PYPI = "https://pypi.org/simple"
 
@@ -149,7 +150,7 @@ def build_install_steps(req_file: Path, cuda_ver: int, raw: bool, work_dir: Path
 
     if args_raw:
         steps.append((f"{req_file.name} (verbatim)", ["install", "-r", str(req_file)]))
-        steps.append(("extra notebook tools", ["install", *EXTRA_PACKAGES]))
+        steps.append(("extra pipeline packages", ["install", *EXTRA_PACKAGES]))
         return steps
 
     # ---------------------------------------------------------------- CUDA 13
@@ -217,14 +218,14 @@ def build_install_steps(req_file: Path, cuda_ver: int, raw: bool, work_dir: Path
             f"torchaudio=={_cuda_wheel_version(ta_ver, tag)}",
             "--index-url", idx,
         ]))
-        steps.append(("extra notebook tools", ["install", *EXTRA_PACKAGES]))
+        steps.append(("extra pipeline packages", ["install", *EXTRA_PACKAGES]))
         return steps
 
     # ------------------------------------------------------- CUDA 12 / Linux
     if not IS_WIN:
         # Linux / Colab-like: install the requirements file exactly as tested, no filtering.
         steps.append((f"{req_file.name} (verbatim)", ["install", "-r", str(req_file)]))
-        steps.append(("extra notebook tools", ["install", *EXTRA_PACKAGES]))
+        steps.append(("extra pipeline packages", ["install", *EXTRA_PACKAGES]))
         return steps
 
     # Windows CUDA 12: keep every pinned version, but skip the Linux-only wheels pip
@@ -244,7 +245,7 @@ def build_install_steps(req_file: Path, cuda_ver: int, raw: bool, work_dir: Path
     req_clean = log_dir / f"requirements_cu{cuda_ver}.filtered.txt"
     req_clean.write_text("\n".join(spec["rest"]) + "\n")
     steps.append(("remaining packages", ["install", "-r", str(req_clean)]))
-    steps.append(("extra notebook tools", ["install", *EXTRA_PACKAGES]))
+    steps.append(("extra pipeline packages", ["install", *EXTRA_PACKAGES]))
     return steps
 
 
@@ -335,7 +336,7 @@ def run_install_steps(venv_python: Path, steps: list[tuple[str, list[str]]], log
 
 def setup_venv_and_restart(root: Path, report_path: Path, args_raw: bool = False):
     """Detect CUDA, create a named .venv, install deps, and restart inside it."""
-    if sys.prefix != sys.base_prefix:      # already inside a venv
+    if os.environ.get("SMOKE_TEST_VENV_ACTIVE") == "1":
         return
 
     cuda_ver = detect_cuda_major()
@@ -533,7 +534,7 @@ def ensure_monkeyocr(root: Path, model_name: str, download: bool) -> dict:
                 subprocess.run(["cmd", "/c", "mklink", "/J", str(weights), str(model_weight)], check=True, capture_output=True)
             else:
                 os.symlink(model_weight, weights, target_is_directory=True)
-            rep["ok"].append(f"linked {weights.name} -> {model_weight.name} (for the notebook)")
+            rep["ok"].append(f"linked {weights.name} -> {model_weight.name} (for MonkeyOCR compatibility)")
         except Exception as e:
             rep["warn"].append(f"could not create 'weights' junction ({e})")
     elif weights.is_dir():
@@ -579,8 +580,7 @@ def preflight(root: Path, pdf: Path, verify_script: Path | None = None) -> dict:
 
     # Really check the packages instead of assuming them.
     for label, mods in [("pymupdf", ("pymupdf", "fitz")), ("bs4", ("bs4",)), ("pandas", ("pandas",)),
-                        ("nbformat", ("nbformat",)), ("nbconvert", ("nbconvert",)),
-                        ("ipykernel", ("ipykernel",)), ("torch", ("torch",)), ("paddle", ("paddle",))]:
+                        ("torch", ("torch",)), ("paddle", ("paddle",))]:
         if any(importlib.util.find_spec(m) for m in mods): rep["ok"].append(f"package: {label}")
         else: rep["fail"].append(f"package missing: {label}")
 
@@ -633,95 +633,67 @@ def _check_csv(root: Path, rep: dict):
     if missing_pdfs:
         rep["warn"].append("CSV references missing PDFs (rows skipped): " + ", ".join(missing_pdfs[:5]) + (" ..." if len(missing_pdfs) > 5 else ""))
 
-# ============================================================ notebook prep
-
-DRIVE_STUB = """\
-import sys, types
-try:
-    import google.colab
-except ImportError:
-    _gc = types.ModuleType("google.colab")
-    _gd = types.ModuleType("google.colab.drive")
-    _gd.mount = lambda *a, **kw: print("[smoke] drive.mount stubbed (non-Colab)")
-    _gc.drive = _gd
-    sys.modules["google.colab"] = _gc
-    sys.modules["google.colab.drive"] = _gd
-"""
-
-def _find_cell(nb, predicate):
-    for i, c in enumerate(nb.cells):
-        if c.cell_type == "code" and predicate("".join(c.source)): return i
-    return None
-
-def prepare_parsing_notebook(src: Path, dst: Path, root: Path, limit: int, pages: int):
-    import nbformat
-    nb = nbformat.read(src, as_version=4)
-    nb.cells.insert(0, nbformat.v4.new_code_cell(DRIVE_STUB))
-    cfg = _find_cell(nb, lambda s: 'EXTRACTION_DIR = DRIVE_BASE / "content_extraction"' in s)
-    if cfg is None: raise RuntimeError("config cell not found in parsing notebook")
-    nb.cells.insert(cfg + 1, nbformat.v4.new_code_cell(f"""\
-from pathlib import Path
-DRIVE_BASE = Path({str(root)!r})
-OCR_OUTPUT_DIR = DRIVE_BASE / "output"
-CSV_PATH = DRIVE_BASE / "data" / "data_information.csv"
-EXTRACTION_DIR = DRIVE_BASE / "content_extraction"
-CHECKPOINT_DIR = DRIVE_BASE / "checkpoint"
-OCR_CHECKPOINT = CHECKPOINT_DIR / "ocr_checkpoint.json"
-EXTRACTION_CHECKPOINT = CHECKPOINT_DIR / "content_extraction_checkpoint.json"
-EXTRACTION_DIR.mkdir(parents=True, exist_ok=True)
-CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
-print(f"[smoke] DRIVE_BASE = {{DRIVE_BASE}}")
-"""))
-    wl = _find_cell(nb, lambda s: "work_items = []" in s)
-    if wl is not None:
-        nb.cells.insert(wl + 1, nbformat.v4.new_code_cell(f"""\
-work_items = work_items[:{limit}]
-for _w in work_items: _w["page_dirs"] = _w["page_dirs"][:{pages}]
-print(f"[smoke] limited to {{len(work_items)}} file(s), up to {pages} page(s) each")
-"""))
-    nbformat.write(nb, dst)
-
-def prepare_ocr_notebook(src: Path, dst: Path, root: Path, limit: int, monkeyocr_path: Path):
-    import nbformat
-    nb = nbformat.read(src, as_version=4)
-    nb.cells.insert(0, nbformat.v4.new_code_cell(DRIVE_STUB))
-    cfg = _find_cell(nb, lambda s: "DRIVE_BASE" in s and "LIMIT" in s)
-    if cfg is None: raise RuntimeError("config cell not found in OCR notebook")
-    nb.cells.insert(cfg + 1, nbformat.v4.new_code_cell(f"""\
-from pathlib import Path
-DRIVE_BASE = Path({str(root)!r})
-MONKEYOCR_PATH = Path({str(monkeyocr_path)!r})
-LIMIT = {limit}
-DOC_GROUP_FILTER = None
-CLASSIFICATION_FILTER = None
-print(f"[smoke] DRIVE_BASE = {{DRIVE_BASE}}")
-print(f"[smoke] MONKEYOCR_PATH = {{MONKEYOCR_PATH}}")
-if not (MONKEYOCR_PATH / "model_weight").is_dir() and not (MONKEYOCR_PATH / "weights").is_dir():
-    raise RuntimeError(f"weights missing under {{MONKEYOCR_PATH}}")
-"""))
-    nbformat.write(nb, dst)
-
-# ============================================================ runners
+# ============================================================ script runners
 
 def _utf8_env(extra: dict | None = None) -> dict:
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **(extra or {})}
-    # The notebooks call subprocess.run(["python", "parse.py", ...]); without this, "python" resolves
-    # to the system interpreter (no torch/paddle) instead of the venv.
-    venv_bin = str(Path(sys.executable).parent)
-    env["PATH"] = venv_bin + os.pathsep + env.get("PATH", "")
-    env["VIRTUAL_ENV"] = str(Path(sys.executable).parent.parent)
-    return env
+    """UTF-8 subprocess environment; child scripts use the active interpreter."""
+    return {
+        **os.environ,
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        **(extra or {}),
+    }
 
-def run_notebook(nb_path: Path, workdir: Path, timeout: int = 1800) -> tuple[bool, str]:
-    cmd = [sys.executable, "-m", "nbconvert", "--to", "notebook", "--execute", f"--ExecutePreprocessor.timeout={timeout}", "--output", nb_path.name, "--output-dir", str(workdir), str(nb_path)]
+
+def run_script(
+    root: Path,
+    script: str,
+    extra: list[str] | None = None,
+    timeout: int = 3600,
+) -> tuple[bool, str]:
+    """Run one Phase 1 script using an isolated smoke-test .env file."""
+    script_path = root / script
+    if not script_path.is_file():
+        return False, f"Script not found: {script_path}"
+
+    workdir = root / "_smoke_test"
+    workdir.mkdir(parents=True, exist_ok=True)
+    env_file = workdir / "smoke.env"
+    env_file.write_text(
+        f"PHASE1_ROOT={root.as_posix()}\\n"
+        f"DOC_GROUP_FILTER={SMOKE_GROUP}\\n"
+        "CLASSIFICATION_FILTER=MANUAL\\n"
+        "TABLE_PARSE_MODE=text\\n",
+        encoding="utf-8",
+    )
+
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "--env-file",
+        str(env_file),
+        *(extra or []),
+    ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout + 60, env=_utf8_env())
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=_utf8_env(),
+            cwd=str(root),
+        )
     except subprocess.TimeoutExpired:
-        return False, f"timed out after {timeout}s"
-    ok = proc.returncode == 0
-    tail = (proc.stdout + proc.stderr).strip().splitlines()[-40:]
-    return ok, "\n".join(tail)
+        return False, f"{script} timed out after {timeout} seconds"
+
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    tail = "\\n".join(combined.strip().splitlines()[-40:])
+    if proc.returncode != 0:
+        tail = f"Exit code: {proc.returncode}\\n{tail}".strip()
+    return proc.returncode == 0, tail
+
 
 def check_parsing_output(root: Path) -> tuple[bool, str]:
     out = root / "content_extraction" / "MANUAL" / SMOKE_GROUP
@@ -863,30 +835,42 @@ def main():
     if not args.skip_ocr:
         print("\n=== Stage 1: OCR ===")
         try:
-            dst = workdir / "phase1_ocr.smoke.ipynb"
-            prepare_ocr_notebook(root / "phase1_ocr.ipynb", dst, root, args.limit, monkeyocr_path)
-            ok, log = run_notebook(dst, workdir)
+            ok, log = run_script(
+                root,
+                "phase1_ocr.py",
+                ["--limit", str(args.limit)],
+                timeout=3600,
+            )
             report["stages"]["ocr"] = {"ok": ok, "log": log}
             print(f"  {'PASS' if ok else 'FAIL'} OCR")
             print("\n".join("    " + l for l in log.splitlines()[-15:]))
         except Exception as e:
             report["stages"]["ocr"] = {"ok": False, "error": repr(e), "trace": traceback.format_exc()}
-            print(f"  FAIL OCR prep: {e!r}")
+            print(f"  FAIL OCR script: {e!r}")
 
     if not args.skip_parsing:
         print("\n=== Stage 2: parsing ===")
         try:
-            dst = workdir / "phase1_llm_parsing.smoke.ipynb"
-            prepare_parsing_notebook(root / "phase1_llm_parsing.ipynb", dst, root, args.limit, args.pages)
-            nb_ok, log = run_notebook(dst, workdir)
+            parse_ok, log = run_script(
+                root,
+                "phase1_llm_parsing.py",
+                ["--limit-pages", str(args.pages)],
+                timeout=3600,
+            )
             out_ok, out_msg = check_parsing_output(root)
-            ok = nb_ok and out_ok
-            report["stages"]["parsing"] = {"ok": ok, "notebook_ok": nb_ok, "output_ok": out_ok, "output": out_msg, "log": log}
+            ok = parse_ok and out_ok
+            report["stages"]["parsing"] = {
+                "ok": ok,
+                "script_ok": parse_ok,
+                "output_ok": out_ok,
+                "output": out_msg,
+                "log": log,
+            }
             print(f"  {'PASS' if ok else 'FAIL'} parsing — {out_msg}")
             print("\n".join("    " + l for l in log.splitlines()[-15:]))
         except Exception as e:
             report["stages"]["parsing"] = {"ok": False, "error": repr(e), "trace": traceback.format_exc()}
-            print(f"  FAIL parsing prep: {e!r}")
+            print(f"  FAIL parsing script: {e!r}")
 
     print("\n=== Stage 3: verify_extraction.py ===")
     ok, log = run_verify(root, args.verify_script)
